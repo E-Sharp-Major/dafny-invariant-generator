@@ -26,13 +26,13 @@ class LMStudioCatalog(ModelCatalog):
         try:
             with urllib.request.urlopen(self._url, timeout=self._timeout) as response:
                 payload = json.load(response)
-            entries = payload["data"]
+            entries = payload["models"]
+
+            return [
+                ModelInfo(id=entry["key"], loaded=bool(entry.get("loaded_instances")))
+                for entry in entries
+                # Embedding models are not chat models; keep entries with no "type" field.
+                if entry.get("type", "llm") in _TEXT_MODEL_TYPES
+            ]
         except (OSError, urllib.error.URLError, ValueError, KeyError, TypeError) as exc:
             raise LLMUnavailableError(f"cannot list models from {self._url}: {exc}") from exc
-
-        return [
-            ModelInfo(id=entry["id"], loaded=entry.get("state") == "loaded")
-            for entry in entries
-            # Embedding models are not chat models; keep entries with no "type" field.
-            if entry.get("type", "llm") in _TEXT_MODEL_TYPES
-        ]
