@@ -1,7 +1,7 @@
 import pytest
 
 from adapters.dafny.dafny_cli_verifier import DafnyCliVerifier
-from domain import DafnyNotFoundError
+from domain import DafnyNotFoundError, InfrastructureError
 
 PATH = "C:/Users/Artur/OneDrive - Факультет/Предметы/КД/test.dfy"
 
@@ -183,3 +183,59 @@ def test_prover_noise_after_an_error_is_not_attached_to_it(verify):
 def test_fallback_tail_skips_prover_noise(verify):
     result = verify(output="Prover error: noise\nreal problem\n", code=2)
     assert result.errors == ("real problem",)
+
+
+@pytest.fixture
+def check(fake_dafny):
+    def run(source="src", timeout=20, **fake_kwargs):
+        return DafnyCliVerifier(fake_dafny(**fake_kwargs), timeout=timeout).check_syntax(source)
+
+    return run
+
+
+def test_check_syntax_passes_when_resolve_exits_zero(check):
+    result = check(output="")
+    assert result.ok and result.errors == ()
+
+
+def test_check_syntax_runs_resolve_not_verify_on_program_dfy(fake_dafny):
+    body = (
+        "import sys, pathlib\n"
+        "p = pathlib.Path(sys.argv[2])\n"
+        "ok = (sys.argv[1] == 'resolve' and p.name == 'program.dfy'\n"
+        "      and p.read_text(encoding='utf-8') == 'метод SRC')\n"
+        "sys.exit(0 if ok else 9)\n"
+    )
+    assert DafnyCliVerifier(fake_dafny(body=body), timeout=20).check_syntax("метод SRC").ok
+
+
+def test_check_syntax_reports_cleaned_parse_errors(check):
+    result = check(output=PARSE_ERROR, code=2)
+    assert not result.ok and len(result.errors) == 1
+    assert result.errors[0].splitlines()[0] == "program.dfy(15,8): Error: invalid NameSegment"
+    assert "parse errors detected" not in result.errors[0] and "Users" not in result.errors[0]
+
+
+def test_check_syntax_falls_back_to_the_output_tail(check):
+    result = check(output="something odd happened\n", code=1)
+    assert not result.ok and result.errors == ("something odd happened",)
+
+
+def test_check_syntax_timeout_is_an_infrastructure_error(check):
+    with pytest.raises(InfrastructureError, match="dafny resolve timed out after 0.5 seconds"):
+        check(sleep=10, timeout=0.5)
+
+
+def test_check_syntax_missing_executable(tmp_path):
+    with pytest.raises(DafnyNotFoundError):
+        DafnyCliVerifier(str(tmp_path / "nope"), timeout=5).check_syntax("src")
+
+
+def test_the_default_port_check_accepts_everything():
+    from application.ports import Verifier
+
+    class Plain(Verifier):
+        def verify(self, source):
+            raise AssertionError("must not be called")
+
+    assert Plain().check_syntax("anything").ok

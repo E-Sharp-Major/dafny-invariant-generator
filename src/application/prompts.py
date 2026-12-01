@@ -26,6 +26,14 @@ BEGIN DAFNY
 {{source}}
 END DAFNY"""
 
+BASELINE_PROMPT = """
+
+Before any invariants were added to the annotated loops, Dafny reported:
+
+{errors}
+
+These errors show what the invariants have to help prove."""
+
 REPAIR_PROMPT = f"""The loop marked {THIS_LOOP} in the following Dafny program has the invariants shown, in this order, and Dafny reports errors.
 
 BEGIN DAFNY
@@ -39,11 +47,13 @@ Dafny reported:
 Write the complete corrected list of invariants for the loop marked {THIS_LOOP}. Return every invariant, in the order they must appear, replacing the current ones."""
 
 
-def generation_messages(source: str, loop_index: int) -> list[Message]:
-    return [
-        Message("system", SYSTEM_PROMPT),
-        Message("user", GENERATION_PROMPT.format(source=_prepare(source, loop_index, strip=True))),
-    ]
+def generation_messages(
+    source: str, loop_index: int, baseline_errors: Sequence[str] = ()
+) -> list[Message]:
+    prompt = GENERATION_PROMPT.format(source=_prepare(source, loop_index, strip=True))
+    if baseline_errors:
+        prompt += BASELINE_PROMPT.format(errors="\n\n".join(baseline_errors))
+    return [Message("system", SYSTEM_PROMPT), Message("user", prompt)]
 
 
 def repair_messages(source: str, loop_index: int, errors: Sequence[str]) -> list[Message]:

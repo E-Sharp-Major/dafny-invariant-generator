@@ -6,6 +6,14 @@ class ConfigError(DafnyInvariantError):
     """Invalid or contradictory configuration (eg output path equals input path)"""
 
 
+class DafnySyntaxError(ConfigError):
+    """The input program does not parse or type-check, so no invariant can help"""
+
+    def __init__(self, errors) -> None:
+        self.errors = tuple(errors)
+        super().__init__("the program does not parse or type-check:\n\n" + "\n\n".join(self.errors))
+
+
 class InfrastructureError(DafnyInvariantError):
     """An external component (LM Studio, Dafny, filesystem) is unusable"""
 

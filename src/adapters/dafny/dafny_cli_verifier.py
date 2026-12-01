@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 from application.ports import Verifier
-from domain import DafnyNotFoundError, VerificationResult
+from domain import DafnyNotFoundError, InfrastructureError, VerificationResult
 
 _HEADER = re.compile(
     r"^(?P<path>.+?)\((?P<line>\d+),(?P<col>\d+)\): "
@@ -24,12 +24,16 @@ class DafnyCliVerifier(Verifier):
         self._dafny_path = dafny_path
         self._timeout = timeout
 
+    def check_syntax(self, source: str) -> VerificationResult:
+        output, returncode = self._run_on(source, "resolve")
+        if output is None:
+            raise InfrastructureError(f"dafny resolve timed out after {self._timeout:g} seconds")
+        if returncode == 0:
+            return VerificationResult(ok=True)
+        return VerificationResult(ok=False, errors=tuple(_error_blocks(output)) or (_tail(output),))
+
     def verify(self, source: str) -> VerificationResult:
-        # A fresh ASCII path avoids console encoding damage and long synced-folder paths
-        with tempfile.TemporaryDirectory() as directory:
-            program = Path(directory) / "program.dfy"
-            program.write_text(source, encoding="utf-8")
-            output, returncode = self._run(program)
+        output, returncode = self._run_on(source, "verify")
 
         if output is None:
             return VerificationResult(
@@ -46,8 +50,15 @@ class DafnyCliVerifier(Verifier):
             return VerificationResult(ok=False, errors=tuple(blocks))
         return VerificationResult(ok=False, errors=(_tail(output),))
 
-    def _run(self, program: Path) -> tuple[str | None, int]:
-        command = [self._dafny_path, "verify", str(program)]
+    def _run_on(self, source: str, verb: str) -> tuple[str | None, int]:
+        # A fresh ASCII path avoids console encoding damage and long synced-folder paths
+        with tempfile.TemporaryDirectory() as directory:
+            program = Path(directory) / "program.dfy"
+            program.write_text(source, encoding="utf-8")
+            return self._run(program, verb)
+
+    def _run(self, program: Path, verb: str) -> tuple[str | None, int]:
+        command = [self._dafny_path, verb, str(program)]
         try:
             process = subprocess.Popen(
                 command,

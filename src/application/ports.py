@@ -68,3 +68,11 @@ class Verifier(ABC):
         with locations relative to ``source``. Raises ``InfrastructureError``
         only when the verifier itself cannot run, e.g. ``DafnyNotFoundError``
         """
+
+    def check_syntax(self, source: str) -> VerificationResult:
+        """Check only that the program parses and type-checks, without verifying it
+
+        Same contract as ``verify``. The default accepts everything, so a verifier
+        without a cheap check is simply skipped
+        """
+        return VerificationResult(ok=True)

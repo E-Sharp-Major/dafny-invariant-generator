@@ -121,6 +121,7 @@ def test_prompts_do_not_modify_the_callers_source():
     generation_messages(TWO_LOOPS, 0)
     assert TWO_LOOPS == before
 
+
 def test_no_template_placeholder_reaches_the_model():
     messages = generation_messages(ONE_LOOP, 0) + repair_messages(ONE_LOOP, 0, ["error"])
     for message in messages:
@@ -143,3 +144,20 @@ def test_braces_in_the_program_and_errors_are_kept_literally():
     source = ONE_LOOP.replace("i := i + 1;", "s := {1, 2} + {source};")
     text = user_text(repair_messages(source, 0, ["bad {errors} here"]))
     assert "{1, 2} + {source};" in text and "bad {errors} here" in text
+
+
+def test_baseline_errors_are_added_to_the_generation_prompt():
+    text = user_text(generation_messages(ONE_LOOP, 0, ["program.dfy(9,3): Error: post X", "Error: Y"]))
+    assert "Before any invariants were added" in text
+    assert "program.dfy(9,3): Error: post X\n\nError: Y" in text
+    assert text.index("END DAFNY") < text.index("post X")
+
+
+def test_generation_prompt_without_baseline_errors_has_no_baseline_section():
+    assert "Before any invariants" not in user_text(generation_messages(ONE_LOOP, 0))
+    assert generation_messages(ONE_LOOP, 0, []) == generation_messages(ONE_LOOP, 0)
+
+
+def test_baseline_errors_with_braces_are_kept_literally():
+    text = user_text(generation_messages(ONE_LOOP, 0, ["bad {source} {errors} here"]))
+    assert "bad {source} {errors} here" in text

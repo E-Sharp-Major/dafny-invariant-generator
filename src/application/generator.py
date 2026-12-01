@@ -20,8 +20,11 @@ class InvariantGenerator:
         self._client = client
         self._params = params
 
-    def generate(self, source: str, loop_index: int) -> list[str]:
-        reply = self._client.complete(generation_messages(source, loop_index), self._params)
+    def generate(
+        self, source: str, loop_index: int, baseline_errors: Sequence[str] = ()
+    ) -> list[str]:
+        messages = generation_messages(source, loop_index, baseline_errors)
+        reply = self._client.complete(messages, self._params)
         return parse_invariants(reply)
 
     def repair(self, source: str, loop_index: int, errors: Sequence[str]) -> list[str]:

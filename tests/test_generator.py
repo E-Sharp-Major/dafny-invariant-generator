@@ -9,7 +9,7 @@ SOURCE = f"method M()\n{{\n  {MARK}\n  while i < n\n  {{\n  }}\n}}\n"
 
 
 class ScriptedClient(LLMClient, name="scripted-generator-test"):
-    def __init__(self, reply: str | Exception = "invariant 0 <= i"):
+    def __init__(self, reply="invariant 0 <= i"):
         self.reply = reply
         self.calls = []
 
@@ -202,3 +202,9 @@ def test_bad_loop_index_does_not_call_the_model():
     with pytest.raises(IndexError):
         InvariantGenerator(client, GenParams("m")).generate(SOURCE, 3)
     assert client.calls == []
+
+
+def test_generate_passes_baseline_errors_to_the_prompt():
+    client = ScriptedClient()
+    InvariantGenerator(client, GenParams(model="m")).generate(SOURCE, 0, ["program.dfy(1,1): Error: boom"])
+    assert "program.dfy(1,1): Error: boom" in client.calls[0][0][1].content
