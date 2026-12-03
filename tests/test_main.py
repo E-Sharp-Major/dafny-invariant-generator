@@ -1,3 +1,4 @@
+import re
 import sys
 from pathlib import Path
 
@@ -38,7 +39,10 @@ class FakeClient(LLMClient, name="fake-main"):
         if FakeClient.error is not None:
             raise FakeClient.error
         index = min(len(FakeClient.calls) - 1, len(FakeClient.replies) - 1)
-        return FakeClient.replies[index]
+        reply = FakeClient.replies[index]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
 
 
 @pytest.fixture(autouse=True)
@@ -89,7 +93,10 @@ def test_verified_program_returns_zero_and_writes_the_default_output(
 ):
     assert run(program, dafny_for(VERIFIED)) == 0
     assert "invariant 0 <= i" in output.read_text(encoding="utf-8")
-    assert f"verified after 0 repair rounds: {output}" in capsys.readouterr().out
+    assert re.search(
+        rf"^verified after 0 repair rounds in \d+\.\d s: {re.escape(str(output))}$",
+        capsys.readouterr().out, re.MULTILINE,
+    )
 
 
 def test_the_input_file_is_never_modified(program, dafny_for):
@@ -261,3 +268,143 @@ def test_baseline_dafny_errors_are_sent_to_the_model(program, dafny_for):
     run(program, dafny_for(VERIFIED))
     prompt = FakeClient.calls[0][0][1].content
     assert "a loop invariant could not be maintained" in prompt
+
+
+def test_report_is_written_for_a_verified_run(program, dafny_for, tmp_path):
+    report = tmp_path / "report.md"
+    assert run(program, dafny_for(VERIFIED), "--report", str(report)) == 0
+    text = report.read_text(encoding="utf-8")
+    assert re.search(r"^Outcome +verified$", text, re.MULTILINE)
+    assert re.search(r"^Model +m1 \(fake-main\), temperature 0.2$", text, re.MULTILINE)
+    assert "Verified invariants\n===================" in text
+
+
+def test_report_is_written_for_a_failed_run_with_the_reasons(program, dafny_for, tmp_path):
+    report = tmp_path / "report.md"
+    FakeClient.replies = ["invariant a", "invariant b"]
+    assert run(program, dafny_for(FAILED, 4), "--max-repair-iterations", "1", "--report", str(report)) == 1
+    text = report.read_text(encoding="utf-8")
+    assert re.search(r"^Outcome +not verified$", text, re.MULTILINE)
+    assert "Why it did not verify\n=====================" in text
+    assert "invariant not maintained by the loop" in text
+
+
+def test_failure_summary_names_the_error_categories(program, dafny_for, capsys):
+    assert run(program, dafny_for(FAILED, 4), "--max-repair-iterations", "0") == 1
+    err = capsys.readouterr().err
+    assert "best attempt: #1 (generation), 1 error(s)" in err
+    assert "1x invariant not maintained by the loop" in err
+
+
+def test_unwritable_report_returns_3(program, dafny_for, tmp_path, capsys):
+    assert run(program, dafny_for(VERIFIED), "--report", str(tmp_path / "no" / "r.md")) == 3
+    assert "cannot write" in capsys.readouterr().err
+
+
+def test_report_equal_to_input_returns_2(program, dafny_for, capsys):
+    assert run(program, dafny_for(VERIFIED), "--report", str(program)) == 2
+    assert "report path must differ" in capsys.readouterr().err
+
+
+def test_model_failure_after_a_candidate_keeps_the_best_attempt_and_returns_3(
+    program, output, dafny_for, capsys
+):
+    FakeClient.replies = ["invariant a", LLMUnavailableError("read timed out")]
+    assert run(program, dafny_for(FAILED, 4)) == 3
+    err = capsys.readouterr().err
+    assert "error: read timed out" in err and "best attempt written" in err
+    assert "invariant a" in output.read_text(encoding="utf-8")
+
+
+def test_model_failure_before_any_candidate_writes_no_output(program, output, dafny_for, capsys, tmp_path):
+    report = tmp_path / "r.md"
+    FakeClient.error = LLMUnavailableError("server went away")
+    assert run(program, dafny_for(VERIFIED), "--report", str(report)) == 3
+    err = capsys.readouterr().err
+    assert "no program was produced" in err and "error: server went away" in err
+    assert not output.exists()
+    assert "stopped, the model request failed: server went away" in report.read_text(encoding="utf-8")
+
+
+def test_temperature_and_max_tokens_flags_reach_the_model(program, dafny_for):
+    run(program, dafny_for(VERIFIED), "--temperature", "0.6", "--max-tokens", "9000")
+    params = FakeClient.calls[0][1]
+    assert params.temperature == 0.6 and params.max_tokens == 9000
+
+
+def test_provider_flag_selects_the_provider(program, dafny_for, monkeypatch):
+    monkeypatch.delenv("DAFNY_INVARIANT_PROVIDER")
+    assert run(program, dafny_for(VERIFIED), "--provider", "fake-main") == 0
+
+
+def test_author_rules_are_enforced_end_to_end(dfy_file, output, dafny_for, capsys):
+    dfy_file.write_text(PROGRAM.replace("  // @AI", "  // @AI : forbid min\n  // @AI", 1), encoding="utf-8")
+    FakeClient.replies = ["invariant min <= 1\ninvariant 0 <= i"]
+    assert run(dfy_file, dafny_for(VERIFIED)) == 0
+    text = output.read_text(encoding="utf-8")
+    assert "invariant 0 <= i" in text and "min <= 1" not in text
+    assert "rules rejected 1 invariant(s)" in capsys.readouterr().err
+
+
+def test_a_model_that_repeats_itself_is_stopped_and_the_reason_is_printed(program, dafny_for, capsys):
+    FakeClient.replies = ["invariant same"]
+    assert run(program, dafny_for(FAILED, 4), "--max-repair-iterations", "10") == 1
+    err = capsys.readouterr().err
+    assert "stopped: the model returned already-tried invariants 3 times in a row" in err
+    assert "not verified after 3 repair rounds" in err
+
+
+def test_the_closest_attempt_is_written_even_when_a_worse_one_came_last(program, output, fake_dafny):
+    body = (
+        "import sys, pathlib\n"
+        "if sys.argv[1] == 'resolve':\n"
+        "    sys.exit(0)\n"
+        "src = pathlib.Path(sys.argv[2]).read_text(encoding='utf-8')\n"
+        "if 'invariant good' in src:\n"
+        "    print('program.dfy(5,2): Error: a loop invariant could not be maintained')\n"
+        "else:\n"
+        "    print('program.dfy(5,2): Error: one')\n"
+        "    print('program.dfy(6,2): Error: two')\n"
+        "sys.exit(4)\n"
+    )
+    FakeClient.replies = ["invariant good", "invariant worse"]
+    assert run(program, fake_dafny(body=body), "--max-repair-iterations", "1") == 1
+    text = output.read_text(encoding="utf-8")
+    assert "invariant good" in text and "invariant worse" not in text
+
+
+def test_log_lines_carry_an_elapsed_time_prefix(program, dafny_for, capsys):
+    run(program, dafny_for(VERIFIED))
+    err = capsys.readouterr().err
+    assert re.search(r"^\[\d\d:\d\d\] generating invariants for loop 1/1$", err, re.MULTILINE)
+    assert re.search(r"^\[\d\d:\d\d\] finished in [\d.]+ s \(model [\d.]+ s, Dafny [\d.]+ s\)$", err, re.MULTILINE)
+
+
+def test_log_shows_how_long_the_model_and_dafny_took(program, dafny_for, capsys):
+    run(program, dafny_for(VERIFIED))
+    err = capsys.readouterr().err
+    assert re.search(r"loop 1/1: the model wrote 1 invariant\(s\) in [\d.]+ s", err)
+    assert re.search(r"Dafny finished in [\d.]+ s: verified", err)
+
+
+def test_verbose_logs_the_model_output_and_default_does_not(program, dafny_for, capsys):
+    run(program, dafny_for(VERIFIED))
+    assert "invariants for loop 1:" not in capsys.readouterr().err
+    run(program, dafny_for(VERIFIED), "-v")
+    assert "invariants for loop 1: ['invariant 0 <= i']" in capsys.readouterr().err
+
+
+def test_failure_line_includes_the_total_time(program, dafny_for, capsys):
+    run(program, dafny_for(FAILED, 4), "--max-repair-iterations", "0")
+    assert re.search(r"not verified after 0 repair rounds and [\d.]+ s, best attempt", capsys.readouterr().err)
+
+
+def test_a_prohibition_in_plain_words_is_enforced_end_to_end(dfy_file, output, dafny_for, capsys):
+    program = PROGRAM.replace("method M(a: array<int>)", "method M(a: array<int>) returns (min: int)")
+    program = program.replace("  // @AI", "  // @AI : Using min is forbidden\n  // @AI", 1)
+    dfy_file.write_text(program, encoding="utf-8")
+    FakeClient.replies = ["invariant min in a[..]\ninvariant 0 <= i"]
+    assert run(dfy_file, dafny_for(VERIFIED)) == 0
+    text = output.read_text(encoding="utf-8")
+    assert "invariant 0 <= i" in text and "min in a[..]" not in text
+    assert "understood 'Using min is forbidden' as: forbid min" in capsys.readouterr().err

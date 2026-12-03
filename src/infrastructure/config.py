@@ -9,7 +9,7 @@ from domain.models import ProviderConfig
 DEFAULT_PROVIDER = "lmstudio"
 DEFAULT_DAFNY_PATH = r"D:\Programs\dafny\Dafny.exe"
 DEFAULT_MAX_REPAIR_ITERATIONS = 3
-DEFAULT_TIMEOUT = 600.0
+DEFAULT_TIMEOUT = 1200.0
 DEFAULT_TTL = 300
 DEFAULT_TEMPERATURE = 0.2
 
@@ -43,6 +43,8 @@ class Settings:
     dafny_path: str = DEFAULT_DAFNY_PATH
     max_repair_iterations: int = DEFAULT_MAX_REPAIR_ITERATIONS
     timeout: float = DEFAULT_TIMEOUT
+    report_path: Path | None = None
+    verbose: bool = False
 
     @classmethod
     def resolve(
@@ -58,6 +60,10 @@ class Settings:
         dafny_path: str | None = None,
         timeout: float | None = None,
         ttl: int | None = None,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+        report: Path | None = None,
+        verbose: bool = False,
         env: Mapping[str, str] | None = None,
     ) -> "Settings":
         env = os.environ if env is None else env
@@ -67,11 +73,19 @@ class Settings:
             raise ConfigError("output path must differ from the input path; "
                               "the original program is never overwritten")
 
+        if report is not None and report.resolve() in (path.resolve(), output_path.resolve()):
+            raise ConfigError("report path must differ from the input and output paths")
+
         resolved_timeout = DEFAULT_TIMEOUT if timeout is None else timeout
         return cls(
             input_path=path,
             output_path=output_path,
-            model=ModelProfile(id=model, ttl=DEFAULT_TTL if ttl is None else ttl),
+            model=ModelProfile(
+                id=model,
+                temperature=DEFAULT_TEMPERATURE if temperature is None else temperature,
+                max_tokens=max_tokens,
+                ttl=DEFAULT_TTL if ttl is None else ttl,
+            ),
             provider=provider or env.get("DAFNY_INVARIANT_PROVIDER") or DEFAULT_PROVIDER,
             provider_config=ProviderConfig(
                 base_url=base_url,
@@ -82,4 +96,6 @@ class Settings:
             max_repair_iterations=(DEFAULT_MAX_REPAIR_ITERATIONS
                                    if max_repair_iterations is None else max_repair_iterations),
             timeout=resolved_timeout,
+            report_path=report,
+            verbose=verbose,
         )

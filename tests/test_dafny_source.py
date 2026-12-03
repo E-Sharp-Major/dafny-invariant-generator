@@ -334,3 +334,190 @@ def test_crlf_line_endings_are_preserved():
 def test_non_ascii_text_survives():
     source = PROGRAM.replace("var r := a[0];", "var r := a[0]; // мінімум")
     assert "// мінімум" in apply_invariants(source, [INVARIANTS])
+
+
+def rules(source, index=0):
+    loop = find_annotated_loops(source)[index]
+    return loop.hints, loop.forbidden
+
+
+LOOP = "while i < n\n{\n}\n"
+
+
+def test_hint_lines_above_the_annotation_are_rules():
+    source = f"// @AI : keep bounds first\n// @AI : Generate Invariant\n{LOOP}"
+    assert rules(source) == (("keep bounds first",), ())
+
+
+def test_hint_lines_between_annotation_and_loop_are_rules():
+    source = f"// @AI : Generate Invariant\n// @AI : use r only\n{LOOP}"
+    assert rules(source) == (("use r only",), ())
+
+
+def test_hints_above_and_below_keep_their_order():
+    source = f"// @AI : one\n// @AI : two\n// @AI : Generate Invariant\n// @AI : three\n{LOOP}"
+    assert rules(source)[0] == ("one", "two", "three")
+
+
+def test_indentation_and_spacing_in_hints_are_tolerated():
+    source = f"  //@AI:   spaced   \n  // @AI : Generate Invariant\n{LOOP}"
+    assert rules(source) == (("spaced",), ())
+
+
+def test_generate_invariant_line_is_never_a_hint():
+    assert rules(f"// @AI : Generate Invariant\n{LOOP}") == ((), ())
+
+
+def test_a_hint_separated_by_code_or_blank_line_is_not_attached():
+    source = f"// @AI : stray\nx := 1;\n// @AI : Generate Invariant\n{LOOP}"
+    assert rules(source) == ((), ())
+    source = f"// @AI : stray\n\n// @AI : Generate Invariant\n{LOOP}"
+    assert rules(source) == ((), ())
+
+
+def test_ordinary_comments_are_not_hints():
+    source = f"// just a note\n// Generate Invariant\n// @AI : Generate Invariant\n{LOOP}"
+    assert rules(source) == ((), ())
+
+
+def test_forbid_lists_names_separated_by_commas_or_spaces():
+    source = f"// @AI : forbid min, r  max\n// @AI : Generate Invariant\n{LOOP}"
+    assert rules(source) == ((), ("min", "r", "max"))
+
+
+@pytest.mark.parametrize("line", ["forbid min", "Forbid: min", "FORBID min"])
+def test_forbid_keyword_forms(line):
+    assert rules(f"// @AI : {line}\n// @AI : Generate Invariant\n{LOOP}")[1] == ("min",)
+
+
+def test_repeated_forbidden_names_are_listed_once():
+    source = f"// @AI : forbid min\n// @AI : forbid min, r\n// @AI : Generate Invariant\n{LOOP}"
+    assert rules(source)[1] == ("min", "r")
+
+
+@pytest.mark.parametrize("names", ["", "a+b", "1x", "min;"])
+def test_forbid_with_bad_names_is_a_config_error(names):
+    with pytest.raises(ConfigError, match="forbid"):
+        find_annotated_loops(f"// @AI : forbid {names}\n// @AI : Generate Invariant\n{LOOP}")
+
+
+def test_a_sentence_starting_with_forbidden_is_a_hint_not_a_directive():
+    source = f"// @AI : forbidden values are negative\n// @AI : Generate Invariant\n{LOOP}"
+    assert rules(source) == (("forbidden values are negative",), ())
+
+
+def test_rules_belong_to_their_own_loop():
+    source = (
+        "// @AI : first rule\n// @AI : Generate Invariant\nwhile a\n{\n}\n"
+        "// @AI : forbid z\n// @AI : Generate Invariant\nwhile b\n{\n}\n"
+    )
+    assert rules(source, 0) == (("first rule",), ())
+    assert rules(source, 1) == ((), ("z",))
+
+
+def test_rules_survive_applying_invariants():
+    source = f"// @AI : keep me\n// @AI : forbid z\n// @AI : Generate Invariant\n{LOOP}"
+    result = apply_invariants(source, [["invariant 0 <= i"]])
+    assert result.startswith("// @AI : keep me\n// @AI : forbid z\n// @AI : Generate Invariant\n")
+    assert rules(result) == (("keep me",), ("z",))
+
+
+def test_hints_in_crlf_source():
+    source = "// @AI : crlf hint\r\n// @AI : Generate Invariant\r\nwhile i < n\r\n{\r\n}\r\n"
+    assert rules(source) == (("crlf hint",), ())
+
+
+def test_a_second_generate_line_is_not_treated_as_a_hint():
+    source = "// @AI : Generate Invariant\n// @AI : Generate Invariant\nwhile i < n\n{\n}\n"
+    assert all(loop.hints == () for loop in find_annotated_loops(source))
+
+
+DECLARED = """method Test(a: array<int>) returns (min: int)
+{
+  var i: int := 0;
+  var r := a[0];
+  // @AI : Generate Invariant
+  // @AI : %s
+  while i < a.Length
+  {
+  }
+}
+"""
+
+
+def inferred(hint):
+    loop = find_annotated_loops(DECLARED % hint)[0]
+    return loop.forbidden
+
+
+@pytest.mark.parametrize(
+    ("hint", "names"),
+    [
+        ("Using min is forbidden", ("min",)),
+        ('You can\'t use "min" variable in invariants', ("min",)),
+        ("do not use min", ("min",)),
+        ("Do not use r", ("r",)),
+        ("Don\u2019t use min", ("min",)),
+        ("Avoid using `min`", ("min",)),
+        ("Without using min", ("min",)),
+        ("don't use the variable min", ("min",)),
+        ("the variable 'min' is not allowed to be used", ("min",)),
+        ("min must not be used", ("min",)),
+        ("min cannot be mentioned", ("min",)),
+        ("r is forbidden", ("r",)),
+        ("Do not mention min, r and i", ("min", "r", "i")),
+        ("never reference min or r", ("min", "r")),
+    ],
+)
+def test_clear_prohibitions_in_plain_words_become_forbidden_names(hint, names):
+    assert inferred(hint) == names
+
+
+@pytest.mark.parametrize(
+    "hint",
+    [
+        "Check boundaries of i first, then existence of r in a, then check that r is <= than all elements in a",
+        "don't use a variable",
+        "Never forget the bounds of i",
+        "use min",
+        "r is used to hold the minimum",
+        "min is the result",
+        "Do not use in",
+        "the result must be in a",
+        "Do not use foo",
+    ],
+)
+def test_ordinary_hints_do_not_forbid_anything(hint):
+    assert inferred(hint) == ()
+
+
+def test_unquoted_names_must_be_declared_in_the_program():
+    assert inferred("Do not use foo") == ()
+    assert inferred('Do not use "foo"') == ("foo",)
+
+
+def test_names_in_comments_and_strings_do_not_count_as_declared():
+    source = DECLARED % "Do not use ghost" + '// var ghost := 1\nvar s := "var ghost";\n'
+    assert find_annotated_loops(source)[0].forbidden == ()
+
+
+def test_inferred_names_remember_which_hint_they_came_from():
+    loop = find_annotated_loops(DECLARED % "Using min is forbidden")[0]
+    assert loop.inferred == (("min", "Using min is forbidden"),)
+    assert loop.hints == ("Using min is forbidden",)
+
+
+def test_explicit_forbid_is_not_listed_as_inferred_and_names_are_not_repeated():
+    source = DECLARED % "Do not use min"
+    source = source.replace("  // @AI : Do not use min", "  // @AI : forbid min\n  // @AI : Do not use min")
+    loop = find_annotated_loops(source)[0]
+    assert loop.forbidden == ("min",) and loop.inferred == ()
+
+
+def test_declared_names_cover_parameters_returns_vars_and_for_variables():
+    source = (
+        "method M(a: array<int>, n: nat) returns (res: int, ok: bool)\n{\n  var x := 1;\n"
+        "  // @AI : Generate Invariant\n  // @AI : Do not use a, res, ok, n, x, idx\n"
+        "  for idx := 0 to n\n  {\n  }\n}\n"
+    )
+    assert set(find_annotated_loops(source)[0].forbidden) == {"res", "ok", "n", "x", "idx"}

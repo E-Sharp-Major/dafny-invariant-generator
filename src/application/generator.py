@@ -1,5 +1,6 @@
 import re
 from collections.abc import Sequence
+from dataclasses import replace
 
 from application.ports import LLMClient
 from application.prompts import generation_messages, repair_messages
@@ -13,6 +14,7 @@ _CLAUSE_START = re.compile(r"^(?:free\s+)?invariant\b\s*", re.IGNORECASE)
 _OPERATOR_END = re.compile(r"(::|==>|<==>|<==|&&|\|\||<=|>=|!=|==|[+\-*/,:=])\s*$")
 _OPERATOR_START = re.compile(r"^(==>|<==>|<==|&&|\|\||::|<=|>=|!=|==|[+\-*/<>])")
 _LINE_COMMENT = re.compile(r"//.*")
+_BLOCK_COMMENT = re.compile(r"/\*.*?\*/")
 
 
 class InvariantGenerator:
@@ -20,16 +22,36 @@ class InvariantGenerator:
         self._client = client
         self._params = params
 
+    @property
+    def params(self) -> GenParams:
+        return self._params
+
     def generate(
-        self, source: str, loop_index: int, baseline_errors: Sequence[str] = ()
+        self,
+        source: str,
+        loop_index: int,
+        baseline_errors: Sequence[str] = (),
+        temperature: float | None = None,
     ) -> list[str]:
         messages = generation_messages(source, loop_index, baseline_errors)
-        reply = self._client.complete(messages, self._params)
-        return parse_invariants(reply)
+        return parse_invariants(self._client.complete(messages, self._with(temperature)))
 
-    def repair(self, source: str, loop_index: int, errors: Sequence[str]) -> list[str]:
-        reply = self._client.complete(repair_messages(source, loop_index, errors), self._params)
-        return parse_invariants(reply)
+    def repair(
+        self,
+        source: str,
+        loop_index: int,
+        errors: Sequence[str],
+        tried: Sequence[Sequence[str]] = (),
+        temperature: float | None = None,
+        rejected: Sequence[str] = (),
+    ) -> list[str]:
+        messages = repair_messages(source, loop_index, errors, tried, rejected)
+        return parse_invariants(self._client.complete(messages, self._with(temperature)))
+
+    def _with(self, temperature: float | None) -> GenParams:
+        if temperature is None:
+            return self._params
+        return replace(self._params, temperature=temperature)
 
 
 def parse_invariants(reply: str) -> list[str]:
@@ -39,7 +61,7 @@ def parse_invariants(reply: str) -> list[str]:
 
     clauses: list[list[str]] = []
     for raw in text.splitlines():
-        line = raw.strip().strip("`").strip()
+        line = _LINE_COMMENT.sub("", _BLOCK_COMMENT.sub("", raw)).strip().strip("`").strip()
         without_bullet = _BULLET.sub("", line).strip("`").strip()
         if start := _CLAUSE_START.match(without_bullet):
             clauses.append([without_bullet[start.end():]])

@@ -131,7 +131,7 @@ def test_closing_bracket_line_closes_an_open_bracket():
 
 def test_trailing_comment_does_not_trigger_a_continuation():
     reply = "invariant x // note =\nand then prose\ninvariant y"
-    assert parse_invariants(reply) == ["invariant x // note =", "invariant y"]
+    assert parse_invariants(reply) == ["invariant x", "invariant y"]
 
 
 def test_code_lines_are_dropped():
@@ -208,3 +208,35 @@ def test_generate_passes_baseline_errors_to_the_prompt():
     client = ScriptedClient()
     InvariantGenerator(client, GenParams(model="m")).generate(SOURCE, 0, ["program.dfy(1,1): Error: boom"])
     assert "program.dfy(1,1): Error: boom" in client.calls[0][0][1].content
+
+
+def test_comment_lines_are_not_continuations():
+    reply = (
+        "invariant r == a[0]\n"
+        "invariant forall k :: 0 <= k < i ==> r <= a[k]\n"
+        "// @AI : Generate Invariant\n"
+        "invariant 0 <= i"
+    )
+    assert parse_invariants(reply) == [
+        "invariant r == a[0]",
+        "invariant forall k :: 0 <= k < i ==> r <= a[k]",
+        "invariant 0 <= i",
+    ]
+
+
+def test_comments_never_reach_a_clause():
+    reply = "invariant a // why\n/* block */ invariant b\n  // only a comment\n"
+    assert parse_invariants(reply) == ["invariant a", "invariant b"]
+
+
+def test_a_comment_after_an_open_bracket_still_allows_the_continuation():
+    reply = "invariant f( // args\n  b)\ninvariant c"
+    assert parse_invariants(reply) == ["invariant f(\nb)", "invariant c"]
+
+
+def test_repair_passes_rejected_invariants_to_the_prompt():
+    client = ScriptedClient()
+    InvariantGenerator(client, GenParams(model="m")).repair(
+        SOURCE, 0, ["e"], rejected=["invariant min <= r  [mentions forbidden `min`]"]
+    )
+    assert "invariant min <= r  [mentions forbidden `min`]" in client.calls[0][0][1].content

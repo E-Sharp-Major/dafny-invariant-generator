@@ -161,3 +161,94 @@ def test_generation_prompt_without_baseline_errors_has_no_baseline_section():
 def test_baseline_errors_with_braces_are_kept_literally():
     text = user_text(generation_messages(ONE_LOOP, 0, ["bad {source} {errors} here"]))
     assert "bad {source} {errors} here" in text
+
+
+RULED = ONE_LOOP.replace(
+    f"  {MARK}", f"  // @AI : forbid min, r\n  // @AI : bounds first please\n  {MARK}"
+)
+
+
+def test_system_prompt_has_the_common_rules():
+    for fragment in ("0 <= i <= n", "never `i < n`", "already have a value before the loop",
+                     "is not constant", "forall k :: 0 <= k < i", "true on entry", "i - 1 or i + 1"):
+        assert fragment in SYSTEM_PROMPT
+
+
+def test_author_rules_are_listed_for_the_marked_loop():
+    from application.prompts import rules_of
+
+    assert rules_of(RULED, 0) == [
+        "bounds first please",
+        "Never mention these variables in an invariant: `min`, `r`",
+    ]
+    assert rules_of(ONE_LOOP, 0) == []
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [generation_messages(RULED, 0), repair_messages(RULED, 0, ["e"])],
+    ids=["generation", "repair"],
+)
+def test_author_rules_section_is_in_both_prompts(messages):
+    text = user_text(messages)
+    assert "Rules from the author of the program" in text
+    assert "- bounds first please" in text
+    assert "- Never mention these variables in an invariant: `min`, `r`" in text
+    assert text.index("END DAFNY") < text.index("Rules from the author")
+
+
+def test_no_rules_section_without_rules():
+    assert "Rules from the author" not in user_text(generation_messages(ONE_LOOP, 0))
+    assert "Rules from the author" not in user_text(repair_messages(ONE_LOOP, 0, ["e"]))
+
+
+def test_rules_of_the_other_loop_are_not_shown():
+    source = (
+        f"// @AI : rule for first\n{MARK}\nwhile a\n{{\n}}\n"
+        f"// @AI : rule for second\n{MARK}\nwhile b\n{{\n}}\n"
+    )
+    assert "rule for second" not in user_text(generation_messages(source, 0)).split("END DAFNY")[1]
+    assert "rule for first" not in user_text(generation_messages(source, 1)).split("END DAFNY")[1]
+
+
+def test_tried_lists_are_added_to_the_repair_prompt():
+    text = user_text(repair_messages(ONE_LOOP, 0, ["e"], [["invariant x", "invariant y"], ["invariant z"]]))
+    assert "already tried" in text
+    assert "invariant x\ninvariant y\n\ninvariant z" in text
+
+
+def test_empty_tried_lists_are_skipped():
+    text = user_text(repair_messages(ONE_LOOP, 0, ["e"], [[], ["invariant z"]]))
+    assert "invariant z" in text.split("already tried")[1]
+    assert "\n\n\n\n" not in text
+
+
+def test_no_tried_section_without_tried_lists():
+    assert "already tried" not in user_text(repair_messages(ONE_LOOP, 0, ["e"]))
+    assert "already tried" not in user_text(repair_messages(ONE_LOOP, 0, ["e"], []))
+
+
+def test_generation_prompt_never_has_a_tried_section():
+    assert "already tried" not in user_text(generation_messages(RULED, 0, ["base error"]))
+
+
+def test_rules_with_braces_are_kept_literally():
+    source = ONE_LOOP.replace(f"  {MARK}", f"  // @AI : use {{set}} {{source}}\n  {MARK}")
+    assert "use {set} {source}" in user_text(generation_messages(source, 0))
+
+
+def test_rejected_invariants_are_listed_in_the_repair_prompt():
+    text = user_text(repair_messages(RULED, 0, ["e"], rejected=["invariant min <= r  [mentions forbidden `min`]"]))
+    assert "discarded because they break the author's rules" in text
+    assert "invariant min <= r  [mentions forbidden `min`]" in text
+    assert text.index("Rules from the author") < text.index("discarded")
+
+
+def test_rejected_comes_before_the_tried_lists():
+    text = user_text(repair_messages(RULED, 0, ["e"], [["invariant x"]], ["invariant bad"]))
+    assert text.index("discarded") < text.index("already tried")
+
+
+def test_no_rejected_section_by_default():
+    assert "discarded" not in user_text(repair_messages(RULED, 0, ["e"]))
+    assert "discarded" not in user_text(repair_messages(RULED, 0, ["e"], rejected=[]))

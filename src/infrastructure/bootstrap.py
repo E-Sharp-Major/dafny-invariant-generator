@@ -27,7 +27,6 @@ def build_verifier(settings: Settings) -> Verifier:
 
 def build_pipeline(
     settings: Settings,
-    progress: Callable[[str], None] = lambda message: None,
     on_candidate: Callable[[str], None] = lambda source: None,
 ) -> Pipeline:
     generator = InvariantGenerator(build_llm_client(settings), settings.model.to_gen_params())
@@ -35,6 +34,5 @@ def build_pipeline(
         generator,
         build_verifier(settings),
         settings.max_repair_iterations,
-        progress,
         on_candidate,
     )

@@ -14,6 +14,12 @@ class CliArgs:
     dafny_path: str | None = None
     timeout: float | None = None
     ttl: int | None = None
+    provider: str | None = None
+    provider_options: dict[str, str] | None = None
+    max_tokens: int | None = None
+    temperature: float | None = None
+    report: Path | None = None
+    verbose: bool = False
 
 
 def _dfy_file(value: str) -> Path:
@@ -55,6 +61,23 @@ def _positive_float(value: str) -> float:
     return number
 
 
+def _key_value(value: str) -> tuple[str, str]:
+    key, separator, text = value.partition("=")
+    if not separator or not key.strip():
+        raise argparse.ArgumentTypeError(f"expected KEY=VALUE, got '{value}'")
+    return key.strip(), text
+
+
+def _temperature(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"'{value}' is not a number") from None
+    if not 0 <= number <= 2:
+        raise argparse.ArgumentTypeError(f"must be between 0 and 2, got {number}")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dafny-invariant",
@@ -83,6 +106,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ttl", type=_int_at_least(0), metavar="SECONDS",
                         help="how long LM Studio may keep the model loaded after the "
                         "request, frees VRAM sooner (default: 300)")
+    parser.add_argument("--provider", type=_non_empty, metavar="NAME",
+                        help="LLM provider (env: DAFNY_INVARIANT_PROVIDER, default: lmstudio)")
+    parser.add_argument("--provider-option", action="append", type=_key_value,
+                        metavar="KEY=VALUE", dest="provider_option",
+                        help="provider specific option, may be repeated")
+    parser.add_argument("--max-tokens", type=_int_at_least(1), metavar="N",
+                        help="limit on generated tokens per request (default: the provider's)")
+    parser.add_argument("--temperature", type=_temperature, metavar="T",
+                        help="sampling temperature, repeated answers raise it on their own "
+                        "(default: 0.2)")
+    parser.add_argument("--report", type=Path, metavar="REPORT.txt",
+                        help="write a plain-text report of every attempt and why it failed")
+    parser.add_argument("-v", "--verbose", action="store_true",
+                        help="also log the invariants the model wrote and every rejected one")
     return parser
 
 
@@ -98,4 +135,10 @@ def parse_args(argv: Sequence[str] | None = None) -> CliArgs:
         dafny_path=ns.dafny_path,
         timeout=ns.timeout,
         ttl=ns.ttl,
+        provider=ns.provider,
+        provider_options=dict(ns.provider_option) if ns.provider_option else None,
+        max_tokens=ns.max_tokens,
+        temperature=ns.temperature,
+        report=ns.report,
+        verbose=ns.verbose,
     )

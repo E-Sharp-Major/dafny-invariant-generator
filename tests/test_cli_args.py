@@ -120,3 +120,60 @@ def test_cli_args_are_immutable(dfy_file):
     args = parse_args([str(dfy_file), "-m", "m"])
     with pytest.raises(AttributeError):
         args.model = "other" # type: ignore
+
+def test_new_options_default_to_unset(dfy_file):
+    args = parse_args([str(dfy_file), "-m", "m"])
+    assert args.provider is None and args.provider_options is None
+    assert args.max_tokens is None and args.temperature is None and args.report is None
+
+
+def test_provider_and_options(dfy_file):
+    args = parse_args([
+        str(dfy_file), "-m", "m", "--provider", "anthropic",
+        "--provider-option", "anthropic-version=2023-06-01", "--provider-option", "k=a=b",
+    ])
+    assert args.provider == "anthropic"
+    assert args.provider_options == {"anthropic-version": "2023-06-01", "k": "a=b"}
+
+
+@pytest.mark.parametrize("value", ["novalue", "=x", " =x"])
+def test_provider_option_needs_key_and_value(dfy_file, value):
+    with pytest.raises(SystemExit) as exit_info:
+        parse_args([str(dfy_file), "-m", "m", "--provider-option", value])
+    assert exit_info.value.code == 2
+
+
+def test_empty_option_value_is_allowed(dfy_file):
+    args = parse_args([str(dfy_file), "-m", "m", "--provider-option", "k="])
+    assert args.provider_options == {"k": ""}
+
+
+def test_generation_options(dfy_file, tmp_path):
+    args = parse_args([
+        str(dfy_file), "-m", "m", "--max-tokens", "8000", "--temperature", "0.6",
+        "--report", str(tmp_path / "r.md"),
+    ])
+    assert args.max_tokens == 8000 and args.temperature == 0.6
+    assert args.report == tmp_path / "r.md"
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [["--max-tokens", "0"], ["--max-tokens", "x"], ["--temperature", "-0.1"],
+     ["--temperature", "2.5"], ["--temperature", "hot"], ["--provider", " "]],
+)
+def test_invalid_generation_options_exit_2(dfy_file, flags):
+    with pytest.raises(SystemExit) as exit_info:
+        parse_args([str(dfy_file), "-m", "m", *flags])
+    assert exit_info.value.code == 2
+
+
+def test_temperature_boundaries_are_accepted(dfy_file):
+    assert parse_args([str(dfy_file), "-m", "m", "--temperature", "0"]).temperature == 0
+    assert parse_args([str(dfy_file), "-m", "m", "--temperature", "2"]).temperature == 2
+
+
+def test_verbose_flag(dfy_file):
+    assert parse_args([str(dfy_file), "-m", "m"]).verbose is False
+    assert parse_args([str(dfy_file), "-m", "m", "-v"]).verbose is True
+    assert parse_args([str(dfy_file), "-m", "m", "--verbose"]).verbose is True

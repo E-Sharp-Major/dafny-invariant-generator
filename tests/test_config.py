@@ -125,3 +125,46 @@ def test_settings_are_immutable(dfy_file):
 def test_paths_are_path_objects(dfy_file):
     settings = resolve(dfy_file)
     assert isinstance(settings.input_path, Path) and isinstance(settings.output_path, Path)
+
+
+def test_temperature_and_max_tokens_reach_the_model_profile(dfy_file):
+    settings = resolve(dfy_file, temperature=0.6, max_tokens=8000)
+    params = settings.model.to_gen_params()
+    assert params.temperature == 0.6 and params.max_tokens == 8000
+
+
+def test_temperature_zero_is_not_replaced_by_the_default(dfy_file):
+    assert resolve(dfy_file, temperature=0.0).model.temperature == 0.0
+
+
+def test_generation_defaults(dfy_file):
+    settings = resolve(dfy_file)
+    assert settings.model.temperature == 0.2 and settings.model.max_tokens is None
+    assert settings.report_path is None
+
+
+def test_report_path_is_kept(dfy_file, tmp_path):
+    assert resolve(dfy_file, report=tmp_path / "r.md").report_path == tmp_path / "r.md"
+
+
+def test_report_must_not_overwrite_the_input(dfy_file):
+    with pytest.raises(ConfigError, match="report path must differ"):
+        resolve(dfy_file, report=dfy_file)
+
+
+def test_report_must_not_overwrite_the_output(dfy_file, tmp_path):
+    out = tmp_path / "out.dfy"
+    with pytest.raises(ConfigError, match="report path must differ"):
+        resolve(dfy_file, output=out, report=out)
+    with pytest.raises(ConfigError, match="report path must differ"):
+        resolve(dfy_file, report=dfy_file.with_name("program.inv.dfy"))
+
+
+def test_provider_options_and_provider_flag(dfy_file):
+    settings = resolve(dfy_file, provider="anthropic", provider_options={"a": "b"})
+    assert settings.provider == "anthropic" and settings.provider_config.options == {"a": "b"}
+
+
+def test_verbose_setting(dfy_file):
+    assert resolve(dfy_file).verbose is False
+    assert resolve(dfy_file, verbose=True).verbose is True
