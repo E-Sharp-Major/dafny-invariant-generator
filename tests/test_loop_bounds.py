@@ -59,12 +59,12 @@ def test_a_start_value_in_a_comment_is_ignored():
     assert bounds("while k < n", "  // k := 7;\n  var k := 1;\n") == ["invariant 1 <= k <= n"]
 
 
-def test_an_unknown_start_falls_back_to_zero():
-    assert bounds("while k < n", "  // nothing\n") == ["invariant 0 <= k <= n"]
+def test_a_variable_never_assigned_before_the_loop_is_not_a_counter():
+    assert bounds("while k < n", "  // nothing\n") == []
 
 
-def test_a_start_that_depends_on_the_variable_itself_is_not_used():
-    assert bounds("while k < n", "  k := k + 1;\n") == ["invariant 0 <= k <= n"]
+def test_a_start_that_depends_on_the_variable_itself_gives_nothing():
+    assert bounds("while k < n", "  k := k + 1;\n") == []
 
 
 def test_a_decreasing_counter_uses_its_start_as_the_upper_bound():
@@ -75,3 +75,27 @@ def test_a_decreasing_counter_uses_its_start_as_the_upper_bound():
 
 def test_the_same_bound_is_not_repeated():
     assert bounds("while i < n && i < n") == ["invariant 0 <= i <= n"]
+
+
+def test_a_parallel_declaration_gives_each_variable_its_own_start():
+    prefix = "  var lo, hi := 0, a.Length;\n"
+    assert bounds("while lo < hi", prefix) == ["invariant 0 <= lo <= hi"]
+    assert bounds("while hi > 2", prefix) == ["invariant 2 <= hi <= a.Length"]
+
+
+def test_a_typed_parallel_declaration_is_understood():
+    assert bounds("while p < q", "  var p: int, q: int := 3, n;\n") == ["invariant 3 <= p <= q"]
+
+
+def test_a_parameter_compared_with_an_expression_is_not_a_counter():
+    prefix = "  r := 0;\n"
+    assert bounds("while (r + 1) * (r + 1) <= n", prefix) == []
+
+
+def test_an_array_element_assignment_is_not_a_start_value():
+    assert bounds("while m < n", "  a[m] := 5;\n  var m := 1;\n") == ["invariant 1 <= m <= n"]
+    assert bounds("while m < n", "  a[m] := 5;\n") == []
+
+
+def test_a_count_mismatch_in_a_parallel_assignment_is_ignored():
+    assert bounds("while k < n", "  var k, z := 1;\n") == []

@@ -15,7 +15,8 @@ def bound_invariants(source: str, head: str, loop_start: int) -> list[str]:
     2. Keep every conjunct that compares one plain variable with an expression using
        <, <=, > or >=. The variable may stand on either side. When both sides are
        plain names, the one assigned before the loop is the counter.
-    3. Look up the value the variable was last assigned before the loop.
+    3. Look up the value the variable was last assigned before the loop. A variable
+       never assigned there, such as a parameter, is not a counter and gives nothing.
     4. The condition is false when the loop ends, so the variable has reached its
        limit. Write the range from the start value to that limit as one invariant
     """
@@ -26,10 +27,11 @@ def bound_invariants(source: str, head: str, loop_start: int) -> list[str]:
     result: list[str] = []
     for conjunct in _split_and(match.group("condition")):
         options = [(o, _start_value(code, o[0])) for o in _parse(conjunct)]
-        if not options:
-            continue
         # Of two plain names the counter is the one assigned before the loop
-        (name, op, limit), start = next((o for o in options if o[1] is not None), options[0])
+        found = next((o for o in options if o[1] is not None), None)
+        if found is None:
+            continue
+        (name, op, limit), start = found
         bound = _range(name, op, limit, start)
         if bound not in result:
             result.append(bound)
@@ -56,9 +58,9 @@ def _mentions(expression: str, name: str) -> bool:
 def _range(name: str, op: str, limit: str, start: str | None) -> str:
     if op in ("<", "<="):
         end = limit if op == "<" else _plus_one(limit)
-        return f"invariant {start or '0'} <= {name} <= {end}"
+        return f"invariant {start} <= {name} <= {end}"
     low = limit if op == ">" else _minus_one(limit)
-    return f"invariant {low} <= {name} <= {start or name}"
+    return f"invariant {low} <= {name} <= {start}"
 
 
 def _plus_one(expression: str) -> str:
@@ -77,31 +79,41 @@ def _atom(expression: str) -> str:
     return expression if re.fullmatch(r"[\w.']+(?:\([^()]*\))?", expression) else f"({expression})"
 
 
+_TYPED_NAME = rf"{_NAME}(?:\s*:\s*[\w<>]+)?"
+_ASSIGNMENT = re.compile(
+    rf"(?<![\w.'\[\]])(?:\bvar\s+)?(?P<names>{_TYPED_NAME}(?:\s*,\s*{_TYPED_NAME})*)"
+    r"\s*:=\s*(?P<values>[^;]+);"
+)
+
+
 def _start_value(code: str, name: str) -> str | None:
-    pattern = re.compile(
-        rf"(?<![\w.']){re.escape(name)}\s*(?::\s*[\w<>, ]+?)?\s*:=\s*(?P<value>[^;\n]+?)\s*;?\s*(?:\n|$)"
-    )
-    found = pattern.findall(code)
-    if not found:
-        return None
-    value = found[-1].strip().rstrip(";").strip()
-    return None if _mentions(value, name) else value
+    value = None
+    for match in _ASSIGNMENT.finditer(code):
+        names = [re.split(r"\s*:", n.strip())[0] for n in match["names"].split(",")]
+        values = [v.strip() for v in _split_top_level(match["values"], ",")]
+        if name in names and len(names) == len(values):
+            value = values[names.index(name)]
+    return None if value is None or _mentions(value, name) else value
 
 
 def _split_and(condition: str) -> list[str]:
+    return [part.strip() for part in _split_top_level(condition, "&&") if part.strip()]
+
+
+def _split_top_level(text: str, separator: str) -> list[str]:
     parts: list[str] = []
     depth, current, i = 0, "", 0
-    while i < len(condition):
-        char = condition[i]
+    while i < len(text):
+        char = text[i]
         if char in "([{":
             depth += 1
         elif char in ")]}":
             depth -= 1
-        if depth == 0 and condition.startswith("&&", i):
+        if depth == 0 and text.startswith(separator, i):
             parts.append(current)
-            current, i = "", i + 2
+            current, i = "", i + len(separator)
             continue
         current += char
         i += 1
     parts.append(current)
-    return [part.strip() for part in parts if part.strip()]
+    return parts
