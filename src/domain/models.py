@@ -69,7 +69,7 @@ class Completion:
 
 @dataclass(frozen=True, slots=True)
 class GenerateInvariantResult:
-    """Raw invariant text produced by the model"""
+    """The raw invariant text produced by the model"""
 
     result: str
 
@@ -91,12 +91,12 @@ class ModelInfo:
 
 @dataclass(frozen=True, slots=True)
 class ProviderConfig:
-    """Generic provider configuration. Each provider takes what it needs.
+    """Generic provider configuration, each provider takes what it needs
 
-    ``base_url`` None means "the provider's own default". Anything
-    provider-specific goes into ``options`` (``--provider-option key=value``),
-    so ``Settings`` never grows a field for a single provider. Secrets (API
-    keys) are not passed here; a provider reads them from its own env variable.
+    ``base_url`` None means the provider's own default. Anything provider-specific
+    goes into ``options`` (``--provider-option key=value``), so ``Settings`` never
+    grows a field for a single provider. Secrets such as API keys are not passed
+    here, a provider reads them from its own environment variable
     """
 
     base_url: str | None = None

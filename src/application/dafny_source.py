@@ -203,7 +203,7 @@ def _declared_names(source: str) -> frozenset[str]:
 
 
 def _infer_forbidden(text: str, declared: frozenset[str]) -> list[str]:
-    """Names a hint such as 'Using min is forbidden' bans, only when it is clearly a prohibition"""
+    """Names banned by a hint such as 'Using min is forbidden', empty unless the hint is clearly a prohibition"""
     if not (_NEGATION.search(text) and _USAGE.search(text)) and not _BEFORE_VERDICT.search(text):
         return []
     names: list[str] = [(m[1] or m[2]) for m in _QUOTED.finditer(text)]
@@ -223,7 +223,7 @@ def _infer_forbidden(text: str, declared: frozenset[str]) -> list[str]:
 def _rules_of(
     source: str, annotation: re.Match, loop: Loop, declared: frozenset[str]
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[tuple[str, str], ...]]:
-    """``// @AI : text`` lines next to the annotation: the run right above it and any between it and the loop"""
+    """Hint lines ``// @AI : text`` that belong to the annotation: those directly above it and those between it and the loop"""
     above: list[str] = []
     lines = source[:annotation.start()].splitlines()
     for line in reversed(lines):

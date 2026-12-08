@@ -1,5 +1,5 @@
 def format_duration(seconds: float) -> str:
-    """Short human form: 4.2 s, 11 min 32 s, 1 h 02 min"""
+    """A duration in a short readable form, such as 4.2 s, 11 min 32 s or 1 h 02 min"""
     if seconds < 60:
         return f"{seconds:.1f} s"
     whole = int(round(seconds))

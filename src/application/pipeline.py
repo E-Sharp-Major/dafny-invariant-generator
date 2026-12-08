@@ -383,7 +383,7 @@ def _best(attempts: Sequence[Attempt]) -> Attempt | None:
 
 
 def _faulty_loops(source: str, errors: Sequence[str]) -> list[int]:
-    """Indexes of the loops whose text span contains an error; every loop if none can be told"""
+    """Indexes of the loops whose text span contains an error, or every loop if none can be told"""
     loops = find_annotated_loops(source)
     starts = [loop.line for loop in loops]
     found: set[int] = set()

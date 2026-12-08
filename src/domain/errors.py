@@ -3,7 +3,7 @@ class DafnyInvariantError(Exception):
 
 
 class ConfigError(DafnyInvariantError):
-    """Invalid or contradictory configuration (eg output path equals input path)"""
+    """Invalid or contradictory configuration (e.g. the output path equals the input path)"""
 
 
 class DafnySyntaxError(ConfigError):

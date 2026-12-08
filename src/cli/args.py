@@ -124,7 +124,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def parse_args(argv: Sequence[str] | None = None) -> CliArgs:
-    """Parse ``argv`` (``sys.argv[1:]`` when None). Exits with code 2 on bad usage."""
+    """Parse ``argv``, or ``sys.argv[1:]`` when None, and exit with code 2 on bad usage"""
     ns = build_parser().parse_args(argv)
     return CliArgs(
         path=ns.path,

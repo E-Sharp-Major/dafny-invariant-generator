@@ -5,7 +5,7 @@ _LINE_COMMENT = re.compile(r"//.*")
 
 
 def mentions(clause: str, name: str) -> bool:
-    """Whole-word use of a variable; a member such as ``a[..i].min()`` is not the variable"""
+    """Whether the text uses the variable as a whole word. A member such as ``a[..i].min()`` does not count as the variable"""
     code = re.sub(r"\s*\.\s*", ".", _LINE_COMMENT.sub("", clause))
     return re.search(rf"(?<![A-Za-z0-9_'?.]){re.escape(name)}(?![A-Za-z0-9_'?])", code) is not None
 
@@ -13,7 +13,7 @@ def mentions(clause: str, name: str) -> bool:
 def split_forbidden(
     clauses: Sequence[str], forbidden: Sequence[str]
 ) -> tuple[list[str], list[str]]:
-    """Clauses without any forbidden name, and a description of each rejected clause"""
+    """Splits clauses into those free of forbidden names and a note for each rejected one"""
     kept: list[str] = []
     rejected: list[str] = []
     for clause in clauses:

@@ -25,10 +25,11 @@ _THINK_BLOCK = re.compile(r"<think>(.*?)(?:</think>|$)", re.DOTALL | re.IGNORECA
 
 
 class LMStudioClient(LLMClient, name="lmstudio"):
-    """LM Studio through its OpenAI-compatible chat API.
+    """LM Studio through its OpenAI-compatible chat API
 
-    LM Studio specifics live here and nowhere else: the ``ttl`` field that
-    limits how long a JIT-loaded model stays in VRAM, and the model catalog
+    LM Studio specifics live here and nowhere else: the ``ttl`` field that limits how
+    long a JIT-loaded model stays in VRAM, the token usage including thinking tokens,
+    and the model catalog returned by ``catalog()``
     """
 
     def __init__(self, base_url: str, api_key: str, timeout: float) -> None:

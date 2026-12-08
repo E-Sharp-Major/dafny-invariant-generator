@@ -9,10 +9,10 @@ _TEXT_MODEL_TYPES = {"llm", "vlm"}
 
 
 class LMStudioCatalog(ModelCatalog):
-    """Lists models through LM Studio's REST API: ``GET /api/v1/models``.
+    """Lists models through LM Studio's REST API: ``GET /api/v1/models``
 
     The endpoint returns every downloaded model with a ``state`` of ``loaded``
-    or ``not-loaded``. This is read-only: it never loads or unloads anything.
+    or ``not-loaded``. This is read-only: it never loads or unloads anything
     """
 
     def __init__(self, base_url: str, timeout: float) -> None:

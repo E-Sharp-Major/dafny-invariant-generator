@@ -8,16 +8,16 @@ _FLIPPED = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}
 
 
 def bound_invariants(source: str, head: str, loop_start: int) -> list[str]:
-    """Invariants that state the counter bounds a ``while`` condition implies
+    """Invariants that state the counter bounds implied by a ``while`` condition
 
     Steps:
-    1. take the condition after ``while`` and split it at top-level ``&&``
-    2. keep a conjunct that compares one plain variable with an expression using
-       <, <=, > or >= (the variable may stand on either side; when both sides are
-       plain names, the one assigned before the loop is the counter)
-    3. look up the value the variable was last assigned before the loop
-    4. when the loop ends the condition is false, so the variable has reached its
-       limit: write the range from the start value to that limit as one invariant
+    1. Take the condition after ``while`` and split it at top-level ``&&``.
+    2. Keep every conjunct that compares one plain variable with an expression using
+       <, <=, > or >=. The variable may stand on either side. When both sides are
+       plain names, the one assigned before the loop is the counter.
+    3. Look up the value the variable was last assigned before the loop.
+    4. The condition is false when the loop ends, so the variable has reached its
+       limit. Write the range from the start value to that limit as one invariant
     """
     match = _HEAD.match(head)
     if match is None:

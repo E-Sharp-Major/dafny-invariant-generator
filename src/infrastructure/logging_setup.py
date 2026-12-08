@@ -25,7 +25,7 @@ class ElapsedFormatter(logging.Formatter):
 
 
 def configure_logging(verbose: bool = False) -> logging.Logger:
-    """Send the application's log to stderr; safe to call again, the old handler is replaced"""
+    """Send the application's log to stderr, replacing the old handler if called again"""
     logger = logging.getLogger(LOGGER_NAME)
     for handler in list(logger.handlers):
         if getattr(handler, _HANDLER_FLAG, False):

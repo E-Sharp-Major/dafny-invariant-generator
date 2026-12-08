@@ -7,14 +7,14 @@ from domain.models import VerificationResult
 
 
 class ModelCatalog(ABC):
-    """Optional capability: ask the server which models exist and which are loaded."""
+    """Optional capability: ask the server which models exist and which are loaded"""
 
     @abstractmethod
     def list_models(self) -> list[ModelInfo]: ...
 
 
 class LLMClient(ABC):
-    """Base class every LLM provider implements.
+    """Base class every LLM provider implements
 
     Declaring ``class MyClient(LLMClient, name="my-provider")`` registers the
     class under that name. Classes without ``name`` (intermediate bases) are
@@ -38,13 +38,13 @@ class LLMClient(ABC):
 
     @classmethod
     def providers(cls) -> dict[str, type["LLMClient"]]:
-        """Snapshot of registered providers (name -> class)"""
+        """A snapshot of the registered providers, mapping name to class"""
         return dict(LLMClient._registry)
 
     @classmethod
     @abstractmethod
     def from_config(cls, cfg: ProviderConfig) -> "LLMClient":
-        """Build an instance from generic configuration"""
+        """Build an instance from the generic configuration"""
 
     @abstractmethod
     def complete(self, messages: Sequence[Message], params: GenParams) -> Completion:
@@ -56,14 +56,14 @@ class LLMClient(ABC):
         """
 
     def catalog(self) -> ModelCatalog | None:
-        """Model catalog if the provider has one; None otherwise (preflight is skipped)"""
+        """The model catalog if the provider has one, otherwise None and the preflight check is skipped"""
         return None
 
 class Verifier(ABC):
     @abstractmethod
     def verify(self, source: str) -> VerificationResult:
-        """Check a Dafny program.
-        
+        """Check a Dafny program
+
         A program that does not verify, including syntax errors and timeouts, is
         a normal result: ok is False and errors holds one entry per diagnostic,
         with locations relative to ``source``. Raises ``InfrastructureError``
