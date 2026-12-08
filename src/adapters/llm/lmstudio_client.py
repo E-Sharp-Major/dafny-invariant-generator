@@ -1,4 +1,5 @@
 import os
+import re
 from collections.abc import Sequence
 
 import openai
@@ -6,17 +7,21 @@ from openai import OpenAI
 
 from application.ports import LLMClient, ModelCatalog
 from domain import (
+    Completion,
     GenParams,
     LLMUnavailableError,
     Message,
     ModelNotFoundError,
     ProviderConfig,
+    Usage,
 )
 
 from .lmstudio_catalog import LMStudioCatalog
 
 DEFAULT_BASE_URL = "http://localhost:1234/v1"
 DEFAULT_API_KEY = "lm-studio"  # LM Studio ignores the key, the OpenAI SDK requires one
+
+_THINK_BLOCK = re.compile(r"<think>(.*?)(?:</think>|$)", re.DOTALL | re.IGNORECASE)
 
 
 class LMStudioClient(LLMClient, name="lmstudio"):
@@ -42,7 +47,7 @@ class LMStudioClient(LLMClient, name="lmstudio"):
             timeout=cfg.timeout,
         )
 
-    def complete(self, messages: Sequence[Message], params: GenParams) -> str:
+    def complete(self, messages: Sequence[Message], params: GenParams) -> Completion:
         request: dict = {
             "model": params.model,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
@@ -59,7 +64,13 @@ class LMStudioClient(LLMClient, name="lmstudio"):
             raise ModelNotFoundError(
                 f"LM Studio does not know the model '{params.model}'"
             ) from exc
-        except openai.APIConnectionError as exc:  # includes timeouts
+        except openai.APITimeoutError as exc:
+            raise LLMUnavailableError(
+                f"LM Studio at {self._base_url} gave no answer within {self._timeout:g} seconds: "
+                f"either the server is not running or not reachable, or the model is too slow or "
+                f"still thinking (check the server, raise --timeout or use a faster model)"
+            ) from exc
+        except openai.APIConnectionError as exc:
             raise LLMUnavailableError(
                 f"cannot reach LM Studio at {self._base_url} "
                 f"(is the local server running?): {exc}"
@@ -69,10 +80,41 @@ class LMStudioClient(LLMClient, name="lmstudio"):
                 f"LM Studio returned HTTP {exc.status_code}: {exc.message}"
             ) from exc
 
-        content = response.choices[0].message.content if response.choices else None
+        choice = response.choices[0] if response.choices else None
+        content = choice.message.content if choice else None
+        usage = _usage(response, choice)
         if not content or not content.strip():
+            if choice is not None and choice.finish_reason == "length":
+                raise LLMUnavailableError(
+                    f"the reply was cut off by the token limit after {usage.completion_tokens} "
+                    f"generated token(s) before the model finished thinking, raise --max-tokens "
+                    f"or use a model that does not think"
+                )
             raise LLMUnavailableError("the model returned an empty response")
-        return content
+        return Completion(content, usage, choice.finish_reason if choice else None)
 
     def catalog(self) -> ModelCatalog:
         return LMStudioCatalog(self._base_url, self._timeout)
+
+
+def _usage(response, choice) -> Usage:
+    reported = getattr(response, "usage", None)
+    prompt = _count(getattr(reported, "prompt_tokens", None))
+    completion = _count(getattr(reported, "completion_tokens", None))
+    details = getattr(reported, "completion_tokens_details", None)
+    reasoning = getattr(details, "reasoning_tokens", None)
+    if isinstance(reasoning, int) and not isinstance(reasoning, bool) and reasoning > 0:
+        return Usage(prompt, completion, reasoning)
+
+    message = choice.message if choice is not None else None
+    content = (message.content if message else None) or ""
+    thinking = getattr(message, "reasoning_content", None) or "".join(_THINK_BLOCK.findall(content))
+    answer = _THINK_BLOCK.sub("", content)
+    if not thinking.strip() or not completion:
+        return Usage(prompt, completion, 0 if isinstance(reasoning, int) else None)
+    share = len(thinking) / (len(thinking) + len(answer))
+    return Usage(prompt, completion, round(completion * share), estimated=True)
+
+
+def _count(value) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0

@@ -1,10 +1,10 @@
 import re
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from application.ports import LLMClient
 from application.prompts import generation_messages, repair_messages
-from domain import GenParams
+from domain import GenParams, Usage
 
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _UNFINISHED_THINK = re.compile(r"<think>.*", re.DOTALL | re.IGNORECASE)
@@ -15,6 +15,13 @@ _OPERATOR_END = re.compile(r"(::|==>|<==>|<==|&&|\|\||<=|>=|!=|==|[+\-*/,:=])\s*
 _OPERATOR_START = re.compile(r"^(==>|<==>|<==|&&|\|\||::|<=|>=|!=|==|[+\-*/<>])")
 _LINE_COMMENT = re.compile(r"//.*")
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/")
+
+
+@dataclass(frozen=True, slots=True)
+class Generation:
+    invariants: list[str]
+    usage: Usage = Usage()
+    finish_reason: str | None = None
 
 
 class InvariantGenerator:
@@ -32,9 +39,9 @@ class InvariantGenerator:
         loop_index: int,
         baseline_errors: Sequence[str] = (),
         temperature: float | None = None,
-    ) -> list[str]:
+    ) -> Generation:
         messages = generation_messages(source, loop_index, baseline_errors)
-        return parse_invariants(self._client.complete(messages, self._with(temperature)))
+        return self._ask(messages, temperature)
 
     def repair(
         self,
@@ -44,9 +51,15 @@ class InvariantGenerator:
         tried: Sequence[Sequence[str]] = (),
         temperature: float | None = None,
         rejected: Sequence[str] = (),
-    ) -> list[str]:
+    ) -> Generation:
         messages = repair_messages(source, loop_index, errors, tried, rejected)
-        return parse_invariants(self._client.complete(messages, self._with(temperature)))
+        return self._ask(messages, temperature)
+
+    def _ask(self, messages, temperature: float | None) -> Generation:
+        completion = self._client.complete(messages, self._with(temperature))
+        return Generation(
+            parse_invariants(completion.text), completion.usage, completion.finish_reason
+        )
 
     def _with(self, temperature: float | None) -> GenParams:
         if temperature is None:

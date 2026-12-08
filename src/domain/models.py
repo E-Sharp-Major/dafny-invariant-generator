@@ -24,6 +24,50 @@ class GenParams:
 
 
 @dataclass(frozen=True, slots=True)
+class Usage:
+    """Token counts of one or more model requests
+
+    ``completion_tokens`` is everything the model generated, thinking included.
+    ``reasoning_tokens`` is the thinking part of it, None when the server does not
+    say. ``estimated`` marks a thinking count that was derived from text lengths
+    """
+
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    reasoning_tokens: int | None = None
+    estimated: bool = False
+
+    @property
+    def answer_tokens(self) -> int:
+        return self.completion_tokens - (self.reasoning_tokens or 0)
+
+    @property
+    def total_tokens(self) -> int:
+        return self.prompt_tokens + self.completion_tokens
+
+    def __add__(self, other: "Usage") -> "Usage":
+        if self.reasoning_tokens is None and other.reasoning_tokens is None:
+            reasoning = None
+        else:
+            reasoning = (self.reasoning_tokens or 0) + (other.reasoning_tokens or 0)
+        return Usage(
+            self.prompt_tokens + other.prompt_tokens,
+            self.completion_tokens + other.completion_tokens,
+            reasoning,
+            self.estimated or other.estimated,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Completion:
+    """A model reply with what the request cost"""
+
+    text: str
+    usage: Usage = field(default_factory=Usage)
+    finish_reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class GenerateInvariantResult:
     """Raw invariant text produced by the model"""
 

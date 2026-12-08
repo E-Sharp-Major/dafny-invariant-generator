@@ -2,7 +2,7 @@ import pytest
 
 from application.generator import InvariantGenerator, parse_invariants
 from application.ports import LLMClient
-from domain import GenParams, LLMUnavailableError
+from domain import Completion, GenParams, LLMUnavailableError, Usage
 
 MARK = "// @AI : Generate Invariant"
 SOURCE = f"method M()\n{{\n  {MARK}\n  while i < n\n  {{\n  }}\n}}\n"
@@ -11,6 +11,8 @@ SOURCE = f"method M()\n{{\n  {MARK}\n  while i < n\n  {{\n  }}\n}}\n"
 class ScriptedClient(LLMClient, name="scripted-generator-test"):
     def __init__(self, reply="invariant 0 <= i"):
         self.reply = reply
+        self.usage = Usage()
+        self.finish_reason = None
         self.calls = []
 
     @classmethod
@@ -21,7 +23,7 @@ class ScriptedClient(LLMClient, name="scripted-generator-test"):
         self.calls.append((list(messages), params))
         if isinstance(self.reply, Exception):
             raise self.reply
-        return self.reply
+        return Completion(self.reply, self.usage, self.finish_reason)
 
 
 def test_plain_lines():
@@ -169,7 +171,7 @@ def test_generate_sends_the_prompt_and_parameters_and_parses_the_reply():
     params = GenParams("m1", temperature=0.6, max_tokens=100, ttl=30)
     client = ScriptedClient("```\ninvariant 0 <= i\n```")
     result = InvariantGenerator(client, params).generate(SOURCE, 0)
-    assert result == ["invariant 0 <= i"]
+    assert result.invariants == ["invariant 0 <= i"]
     (messages, sent_params), = client.calls
     assert sent_params == params
     assert messages[0].role == "system" and "THIS LOOP" in messages[1].content
@@ -181,7 +183,7 @@ def test_repair_sends_the_errors_and_the_current_program():
     generator = InvariantGenerator(client, GenParams("m1"))
     candidate = SOURCE.replace("while i < n\n", "while i < n\n    invariant CURRENT\n")
     result = generator.repair(candidate, 0, ["program.dfy(4,5): Error: index out of range"])
-    assert result == ["invariant 0 <= i <= n", "invariant b"]
+    assert result.invariants == ["invariant 0 <= i <= n", "invariant b"]
     prompt = client.calls[0][0][1].content
     assert "CURRENT" in prompt and "index out of range" in prompt
 
@@ -194,7 +196,7 @@ def test_generate_propagates_client_errors():
 
 def test_generate_returns_an_empty_list_when_nothing_usable_comes_back():
     client = ScriptedClient("I cannot help with that")
-    assert InvariantGenerator(client, GenParams("m")).generate(SOURCE, 0) == []
+    assert InvariantGenerator(client, GenParams("m")).generate(SOURCE, 0).invariants == []
 
 
 def test_bad_loop_index_does_not_call_the_model():
@@ -240,3 +242,18 @@ def test_repair_passes_rejected_invariants_to_the_prompt():
         SOURCE, 0, ["e"], rejected=["invariant min <= r  [mentions forbidden `min`]"]
     )
     assert "invariant min <= r  [mentions forbidden `min`]" in client.calls[0][0][1].content
+
+
+def test_generation_carries_the_usage_and_finish_reason_of_the_request():
+    client = ScriptedClient("invariant a")
+    client.usage = Usage(10, 20, 5)
+    client.finish_reason = "length"
+    generation = InvariantGenerator(client, GenParams("m")).generate(SOURCE, 0)
+    assert generation.usage == Usage(10, 20, 5) and generation.finish_reason == "length"
+
+
+def test_repair_carries_the_usage_too():
+    client = ScriptedClient("invariant a")
+    client.usage = Usage(1, 2)
+    generation = InvariantGenerator(client, GenParams("m")).repair(SOURCE, 0, ["program.dfy(1,1): Error: x"])
+    assert generation.usage == Usage(1, 2) and generation.finish_reason is None

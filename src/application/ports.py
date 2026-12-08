@@ -2,7 +2,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from typing import ClassVar
 
-from domain import GenParams, Message, ModelInfo, ProviderConfig
+from domain import Completion, GenParams, Message, ModelInfo, ProviderConfig
 from domain.models import VerificationResult
 
 
@@ -47,11 +47,12 @@ class LLMClient(ABC):
         """Build an instance from generic configuration"""
 
     @abstractmethod
-    def complete(self, messages: Sequence[Message], params: GenParams) -> str:
-        """Send a chat request and return the reply text
+    def complete(self, messages: Sequence[Message], params: GenParams) -> Completion:
+        """Send a chat request and return the reply with its token usage
 
         Must raise ``LLMUnavailableError`` / ``ModelNotFoundError`` (never a
-        vendor-specific exception) and must not return an empty string
+        vendor-specific exception) and must not return an empty text. Usage fields
+        the server does not report stay at their defaults
         """
 
     def catalog(self) -> ModelCatalog | None:

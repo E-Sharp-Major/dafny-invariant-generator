@@ -20,6 +20,7 @@ from domain import (
     Message,
     ModelNotFoundError,
     ProviderConfig,
+    Usage,
 )
 
 MESSAGES = [Message("system", "be brief"), Message("user", "write an invariant")]
@@ -90,7 +91,7 @@ def test_is_registered_and_discovered():
 
 
 def test_returns_the_reply_text(client):
-    assert client.complete(MESSAGES, GenParams("claude-x")) == "invariant 0 <= i"
+    assert client.complete(MESSAGES, GenParams("claude-x")).text == "invariant 0 <= i"
 
 
 def test_posts_to_the_messages_endpoint_with_key_and_version(client, server):
@@ -131,7 +132,7 @@ def test_text_blocks_are_joined_and_other_blocks_ignored(client, server):
             {"type": "text", "text": "invariant b"},
         ]
     }
-    assert client.complete(MESSAGES, GenParams("m")) == "invariant a\ninvariant b"
+    assert client.complete(MESSAGES, GenParams("m")).text == "invariant a\ninvariant b"
 
 
 @pytest.mark.parametrize("reply", [{"content": []}, {"content": [{"type": "text", "text": "  "}]}, {}])
@@ -207,3 +208,21 @@ def test_api_version_can_be_set_with_a_provider_option(server):
 
 def test_has_no_catalog(client):
     assert client.catalog() is None
+
+
+def test_usage_and_stop_reason_are_read_from_the_response(client, server):
+    server.reply = {
+        "content": [{"type": "text", "text": "invariant a"}],
+        "usage": {"input_tokens": 120, "output_tokens": 35},
+        "stop_reason": "end_turn",
+    }
+    completion = client.complete(MESSAGES, GenParams("m"))
+    assert completion.usage == Usage(prompt_tokens=120, completion_tokens=35)
+    assert completion.usage.reasoning_tokens is None and completion.usage.total_tokens == 155
+    assert completion.finish_reason == "end_turn"
+
+
+@pytest.mark.parametrize("usage", [None, "many", {"input_tokens": "x", "output_tokens": True}])
+def test_missing_or_odd_usage_gives_zero_counts(client, server, usage):
+    server.reply = {"content": [{"type": "text", "text": "invariant a"}], "usage": usage}
+    assert client.complete(MESSAGES, GenParams("m")).usage == Usage()

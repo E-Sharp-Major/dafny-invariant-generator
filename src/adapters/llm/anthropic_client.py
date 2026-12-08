@@ -7,12 +7,14 @@ from collections.abc import Sequence
 
 from application.ports import LLMClient
 from domain import (
+    Completion,
     ConfigError,
     GenParams,
     LLMUnavailableError,
     Message,
     ModelNotFoundError,
     ProviderConfig,
+    Usage,
 )
 
 DEFAULT_BASE_URL = "https://api.anthropic.com"
@@ -46,7 +48,7 @@ class AnthropicClient(LLMClient, name="anthropic"):
             version=cfg.options.get("anthropic-version", DEFAULT_VERSION),
         )
 
-    def complete(self, messages: Sequence[Message], params: GenParams) -> str:
+    def complete(self, messages: Sequence[Message], params: GenParams) -> Completion:
         system = "\n\n".join(m.content for m in messages if m.role == "system")
         body: dict = {
             "model": params.model,
@@ -79,7 +81,15 @@ class AnthropicClient(LLMClient, name="anthropic"):
         if not text.strip():
             reason = payload.get("stop_reason")
             raise LLMUnavailableError(f"the model returned an empty response (stop reason: {reason})")
-        return text
+        usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+        return Completion(
+            text,
+            Usage(
+                prompt_tokens=_count(usage.get("input_tokens")),
+                completion_tokens=_count(usage.get("output_tokens")),
+            ),
+            payload.get("stop_reason"),
+        )
 
     def _send(self, request: urllib.request.Request, model: str) -> dict:
         try:
@@ -98,6 +108,10 @@ class AnthropicClient(LLMClient, name="anthropic"):
             raise LLMUnavailableError(f"cannot reach {self._base_url}: {exc}") from exc
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise LLMUnavailableError(f"unreadable response from {self._base_url}: {exc}") from exc
+
+
+def _count(value) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
 def _api_message(exc: urllib.error.HTTPError) -> str:

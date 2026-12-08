@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from application.ports import LLMClient
-from domain import LLMUnavailableError
+from domain import Completion, LLMUnavailableError, Usage
 from invariant_generator.main import main
 
 PROGRAM = """method M(a: array<int>)
@@ -29,6 +29,7 @@ class FakeClient(LLMClient, name="fake-main"):
     calls: list = []
     replies: list = []
     error: Exception | None = None
+    usage = Usage()
 
     @classmethod
     def from_config(cls, cfg):
@@ -42,7 +43,7 @@ class FakeClient(LLMClient, name="fake-main"):
         reply = FakeClient.replies[index]
         if isinstance(reply, Exception):
             raise reply
-        return reply
+        return Completion(reply, FakeClient.usage)
 
 
 @pytest.fixture(autouse=True)
@@ -50,6 +51,7 @@ def use_fake_provider(monkeypatch):
     FakeClient.calls = []
     FakeClient.replies = ["invariant 0 <= i"]
     FakeClient.error = None
+    FakeClient.usage = Usage()
     monkeypatch.setenv("DAFNY_INVARIANT_PROVIDER", "fake-main")
 
 
@@ -408,3 +410,20 @@ def test_a_prohibition_in_plain_words_is_enforced_end_to_end(dfy_file, output, d
     text = output.read_text(encoding="utf-8")
     assert "invariant 0 <= i" in text and "min in a[..]" not in text
     assert "understood 'Using min is forbidden' as: forbid min" in capsys.readouterr().err
+
+
+def test_token_totals_are_printed_for_a_verified_run(program, dafny_for, capsys):
+    FakeClient.usage = Usage(800, 1300, 1200)
+    assert run(program, dafny_for(VERIFIED)) == 0
+    assert "tokens: prompt 800, answer 100, thinking 1200, total 2100" in capsys.readouterr().out
+
+
+def test_token_totals_are_printed_for_a_failed_run(program, dafny_for, capsys):
+    FakeClient.usage = Usage(10, 20)
+    run(program, dafny_for(FAILED), "--max-repair-iterations", "0")
+    assert "tokens: prompt 10, answer 20, total 30" in capsys.readouterr().err
+
+
+def test_no_token_line_when_the_provider_reports_nothing(program, dafny_for, capsys):
+    run(program, dafny_for(VERIFIED))
+    assert "tokens:" not in capsys.readouterr().out

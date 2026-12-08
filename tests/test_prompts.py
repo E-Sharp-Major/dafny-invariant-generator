@@ -252,3 +252,54 @@ def test_rejected_comes_before_the_tried_lists():
 def test_no_rejected_section_by_default():
     assert "discarded" not in user_text(repair_messages(RULED, 0, ["e"]))
     assert "discarded" not in user_text(repair_messages(RULED, 0, ["e"], rejected=[]))
+
+
+def test_the_bound_from_the_loop_condition_is_in_the_generation_prompt():
+    prompt = generation_messages(ONE_LOOP, 0)[1].content
+    assert "Start your list with this invariant:\ninvariant 0 <= i <= a.Length" in prompt
+    assert prompt.index("END DAFNY") < prompt.index("invariant 0 <= i <= a.Length")
+
+
+def test_the_bound_is_in_the_repair_prompt_too():
+    prompt = repair_messages(ONE_LOOP, 0, ["program.dfy(9,2): Error: bad"])[1].content
+    assert "Start your list with this invariant:\ninvariant 0 <= i <= a.Length" in prompt
+
+
+def test_several_bounds_use_the_plural():
+    source = ONE_LOOP.replace("while i < a.Length", "while i < a.Length && r < 5").replace(
+        "var r := a[0];", "var r := 0;"
+    )
+    prompt = generation_messages(source, 0)[1].content
+    assert "Start your list with these invariants:\ninvariant 0 <= i <= a.Length\ninvariant 0 <= r <= 5" in prompt
+
+
+def test_the_bounds_come_before_the_authors_rules():
+    source = ONE_LOOP.replace(MARK, f"// @AI : check r first\n  {MARK}")
+    prompt = generation_messages(source, 0)[1].content
+    assert prompt.index("Start your list with") < prompt.index("Rules from the author")
+
+
+def test_a_condition_without_a_counter_adds_no_bound_section():
+    source = ONE_LOOP.replace("while i < a.Length", "while keep")
+    assert "Start your list with" not in generation_messages(source, 0)[1].content
+
+
+def test_the_bound_is_taken_from_the_loop_that_is_asked_about():
+    first = generation_messages(TWO_LOOPS, 0)[1].content
+    assert "Start your list with" not in first
+
+
+def test_the_author_hint_does_not_replace_the_computed_bound():
+    prompt = generation_messages(ONE_LOOP.replace(MARK, f"// @AI : Check boundaries of i first\n  {MARK}"), 0)[1].content
+    assert "Check boundaries of i first" in prompt and "invariant 0 <= i <= a.Length" in prompt
+
+
+def test_the_system_prompt_asks_for_one_property_per_line_without_loop_guards():
+    assert "One property per `invariant` line" in SYSTEM_PROMPT
+    assert "0 <= i < n ==> ..." in SYSTEM_PROMPT and "the guard is false" in SYSTEM_PROMPT
+
+
+def test_the_system_prompt_warns_about_the_empty_prefix():
+    assert "the processed prefix is empty" in SYSTEM_PROMPT
+    assert "`r in a[..i]`" in SYSTEM_PROMPT and "`0 < i ==> ...`" in SYSTEM_PROMPT
+    assert "A `forall` over the prefix is true for an empty prefix" in SYSTEM_PROMPT

@@ -6,11 +6,11 @@ from dataclasses import dataclass, field
 
 from application.dafny_source import apply_invariants, find_annotated_loops
 from application.durations import format_duration
-from application.generator import InvariantGenerator
+from application.generator import Generation, InvariantGenerator
 from application.ports import Verifier
 from application.prompts import rules_of
 from application.rules import split_forbidden
-from domain import ConfigError, DafnySyntaxError, LLMUnavailableError, VerificationResult
+from domain import ConfigError, DafnySyntaxError, LLMUnavailableError, Usage, VerificationResult
 
 MAX_REPEAT_RETRIES = 2
 MAX_STUCK_ROUNDS = 3
@@ -36,6 +36,7 @@ class Attempt:
     repeated: bool = False
     model_seconds: float = 0.0
     dafny_seconds: float = 0.0
+    usage: Usage = Usage()
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +54,8 @@ class PipelineResult:
     total_seconds: float = 0.0
     model_seconds: float = 0.0
     dafny_seconds: float = 0.0
+    usage: Usage = Usage()
+    truncated_replies: int = 0
 
 
 @dataclass
@@ -73,6 +76,9 @@ class _State:
     model_seconds: float = 0.0
     dafny_seconds: float = 0.0
     model_since_attempt: float = 0.0
+    usage: Usage = Usage()
+    usage_since_attempt: Usage = Usage()
+    truncated: int = 0
 
 
 class Pipeline:
@@ -162,6 +168,8 @@ class Pipeline:
             format_duration(finished.model_seconds),
             format_duration(finished.dafny_seconds),
         )
+        if finished.usage.total_tokens:
+            logger.info("tokens in total: %s", describe_usage(Generation([], finished.usage)))
         return finished
 
     def _generate_all(self, state: _State, baseline_errors: Sequence[str]) -> None:
@@ -169,17 +177,19 @@ class Pipeline:
         for index in range(total):
             logger.info("generating invariants for loop %d/%d", index + 1, total)
             try:
-                clauses, seconds = self._timed(
+                generation, seconds = self._timed(
                     state, "model", self._generator.generate, state.current, index, baseline_errors
                 )
             except LLMUnavailableError as exc:
                 state.llm_error = str(exc)
                 logger.error("the model request failed: %s", exc)
                 return
+            clauses = self._received(state, generation)
             logger.info(
                 "loop %d/%d: the model wrote %d invariant(s) in %s",
                 index + 1, total, len(clauses), format_duration(seconds),
             )
+            logger.info("loop %d/%d: tokens: %s", index + 1, total, describe_usage(generation, seconds))
             logger.debug("invariants for loop %d: %s", index + 1, clauses)
             kept, rejected = split_forbidden(clauses, state.forbidden[index])
             self._note_rejected(state, rejected)
@@ -218,15 +228,17 @@ class Pipeline:
                 )
             current = tuple(state.invariants[index])
             shown = [list(t) for t in state.tried[index] if t != current][-TRIED_SHOWN:]
-            clauses, seconds = self._timed(
+            generation, seconds = self._timed(
                 state, "model", self._generator.repair,
                 state.current, index, errors, shown, temperature if retry else None,
                 list(state.last_rejected[index]),
             )
+            clauses = self._received(state, generation)
             logger.info(
                 "loop %d: the model wrote %d invariant(s) in %s",
                 index + 1, len(clauses), format_duration(seconds),
             )
+            logger.info("loop %d: tokens: %s", index + 1, describe_usage(generation, seconds))
             logger.debug("invariants for loop %d: %s", index + 1, clauses)
             kept, rejected = split_forbidden(clauses, state.forbidden[index])
             self._note_rejected(state, rejected)
@@ -270,9 +282,11 @@ class Pipeline:
                 repeated=cached is not None,
                 model_seconds=state.model_since_attempt,
                 dafny_seconds=seconds,
+                usage=state.usage_since_attempt,
             )
         )
         state.model_since_attempt = 0.0
+        state.usage_since_attempt = Usage()
         state.rejected.clear()
         return result
 
@@ -294,6 +308,17 @@ class Pipeline:
             state.model_since_attempt += elapsed
         else:
             state.dafny_seconds += elapsed
+
+    @staticmethod
+    def _received(state: _State, generation: Generation) -> list[str]:
+        state.usage += generation.usage
+        state.usage_since_attempt += generation.usage
+        if generation.finish_reason == "length":
+            state.truncated += 1
+            logger.warning(
+                "the reply hit the token limit, the model may have been cut off (raise --max-tokens)"
+            )
+        return generation.invariants
 
     def _note_rejected(self, state: _State, rejected: Sequence[str]) -> None:
         if rejected:
@@ -325,7 +350,27 @@ def _finish(
         total_seconds=total_seconds,
         model_seconds=state.model_seconds,
         dafny_seconds=state.dafny_seconds,
+        usage=state.usage,
+        truncated_replies=state.truncated,
     )
+
+
+def describe_tokens(usage: Usage) -> str:
+    parts = [f"prompt {usage.prompt_tokens}", f"answer {usage.answer_tokens}"]
+    if usage.reasoning_tokens is not None:
+        parts.append(f"thinking {usage.reasoning_tokens}" + (" (estimated)" if usage.estimated else ""))
+    parts.append(f"total {usage.total_tokens}")
+    return ", ".join(parts)
+
+
+def describe_usage(generation: Generation, seconds: float = 0.0) -> str:
+    usage = generation.usage
+    parts = [describe_tokens(usage)]
+    if seconds > 0 and usage.completion_tokens:
+        parts.append(f"{usage.completion_tokens / seconds:.1f} generated tok/s")
+    if generation.finish_reason == "length":
+        parts.append("stopped by the token limit")
+    return ", ".join(parts)
 
 
 def _best(attempts: Sequence[Attempt]) -> Attempt | None:

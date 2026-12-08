@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 
 from application.dafny_source import ANNOTATION, apply_invariants, find_annotated_loops
+from application.loop_bounds import bound_invariants
 from domain import Message
 
 THIS_LOOP = "THIS LOOP"
@@ -20,11 +21,13 @@ Requirements:
 
 Common rules:
 - Bounds: the loop condition is false when the loop ends, so a counter reaches its limit. For `while i < n` write `0 <= i <= n`, never `i < n` or `i <= n - 1`
+- One property per `invariant` line: write the bounds of a counter as their own line, and do not join unrelated properties with && or put them after an implication such as `0 <= i < n ==> ...`, because when the loop ends the guard is false and the implication proves nothing
 - Order matters: an invariant may only use expressions that are well-defined given the invariants listed before it, so put bounds on loop variables and indices first, then properties that index arrays or sequences
 - Only use variables that already have a value before the loop, a returned variable that is assigned after the loop cannot appear in an invariant
 - A variable that changes in the loop body is not constant, so never claim `r == a[0]` for it, describe it relative to the part already processed
 - Describe the processed part with quantifiers over the counter, for example `forall k :: 0 <= k < i ==> r <= a[k]`, because each postcondition about the whole array becomes this statement about the prefix
 - Check every invariant against the initial values of the variables, it must be true on entry
+- At the first iteration the processed prefix is empty (`a[..0]`), so a claim that something exists in it (`r in a[..i]`, `exists k :: 0 <= k < i && ...`) is false on entry, write it as `0 < i ==> ...`. A `forall` over the prefix is true for an empty prefix
 - Do not index with i - 1 or i + 1 unless an earlier invariant keeps that index in range
 - Answer with the invariant clauses only, one `invariant ...` clause per line, without comments, explanations or Markdown code blocks"""
 
@@ -41,6 +44,11 @@ Before any invariants were added to the annotated loops, Dafny reported:
 {errors}
 
 These errors show what the invariants have to help prove."""
+
+BOUNDS_PROMPT = f"""
+
+The condition of the loop marked {THIS_LOOP} fixes the bounds of its counter. Start your list with {{these}}:
+{{bounds}}"""
 
 RULES_PROMPT = f"""
 
@@ -78,6 +86,7 @@ def generation_messages(
     prompt = GENERATION_PROMPT.format(source=_prepare(source, loop_index, strip=True))
     if baseline_errors:
         prompt += BASELINE_PROMPT.format(errors="\n\n".join(baseline_errors))
+    prompt += _bounds_section(source, loop_index)
     prompt += _rules_section(source, loop_index)
     return [Message("system", SYSTEM_PROMPT), Message("user", prompt)]
 
@@ -93,6 +102,7 @@ def repair_messages(
         source=_prepare(source, loop_index, strip=False),
         errors="\n\n".join(errors),
     )
+    prompt += _bounds_section(source, loop_index)
     prompt += _rules_section(source, loop_index)
     if rejected:
         prompt += REJECTED_PROMPT.format(rejected="\n".join(rejected))
@@ -109,6 +119,16 @@ def rules_of(source: str, loop_index: int) -> list[str]:
         names = ", ".join(f"`{name}`" for name in loop.forbidden)
         rules.append(f"Never mention these variables in an invariant: {names}")
     return rules
+
+
+def _bounds_section(source: str, loop_index: int) -> str:
+    loop = _loop(source, loop_index)
+    bounds = bound_invariants(source, loop.head, loop.keyword_start)
+    if not bounds:
+        return ""
+    return BOUNDS_PROMPT.format(
+        these="this invariant" if len(bounds) == 1 else "these invariants", bounds="\n".join(bounds)
+    )
 
 
 def _rules_section(source: str, loop_index: int) -> str:

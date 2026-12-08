@@ -3,6 +3,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from application.durations import format_duration
+from application.pipeline import describe_tokens
 from application.report import ReportInfo, render_report, summary
 from cli.args import parse_args
 from domain import ConfigError, InfrastructureError
@@ -45,6 +46,8 @@ def main(argv=None) -> int:
             f"verified after {result.repair_rounds} repair rounds in "
             f"{format_duration(result.total_seconds)}: {settings.output_path}"
         )
+        if result.usage.total_tokens:
+            print(f"tokens: {describe_tokens(result.usage)}")
         return 0
 
     written = (
@@ -59,6 +62,8 @@ def main(argv=None) -> int:
     )
     for line in summary(result):
         print(line, file=sys.stderr)
+    if result.usage.total_tokens:
+        print(f"tokens: {describe_tokens(result.usage)}", file=sys.stderr)
     for error in result.errors:
         print(f"\n{error}", file=sys.stderr)
     if result.note:

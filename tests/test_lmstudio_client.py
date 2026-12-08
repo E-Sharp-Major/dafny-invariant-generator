@@ -8,6 +8,7 @@ from domain import (
     Message,
     ModelNotFoundError,
     ProviderConfig,
+    Usage,
 )
 
 MESSAGES = [Message("system", "be brief"), Message("user", "write an invariant")]
@@ -23,7 +24,7 @@ def test_is_registered_as_lmstudio():
 
 
 def test_returns_the_reply_text(client):
-    assert client.complete(MESSAGES, GenParams("m1")) == "invariant 0 <= i"
+    assert client.complete(MESSAGES, GenParams("m1")).text == "invariant 0 <= i"
 
 
 def test_sends_model_messages_and_parameters(client, lmstudio):
@@ -102,15 +103,17 @@ def test_unreachable_server_is_an_error():
     unreachable = LMStudioClient.from_config(
         ProviderConfig(base_url="http://127.0.0.1:1/v1", timeout=2)
     )
-    with pytest.raises(LLMUnavailableError):
+    with pytest.raises(LLMUnavailableError, match="cannot reach LM Studio|gave no answer within 2"):
         unreachable.complete(MESSAGES, GenParams("m1"))
 
 
 def test_slow_answer_is_an_error_not_a_hang(lmstudio):
     lmstudio.delay = 1.5
     slow = LMStudioClient.from_config(ProviderConfig(base_url=lmstudio.base_url, timeout=0.3))
-    with pytest.raises(LLMUnavailableError):
+    with pytest.raises(LLMUnavailableError) as info:
         slow.complete(MESSAGES, GenParams("m1"))
+    assert "gave no answer within 0.3 seconds" in str(info.value)
+    assert "still thinking" in str(info.value) and "--timeout" in str(info.value)
 
 
 def test_base_url_precedence_flag_over_env_over_default(monkeypatch):
@@ -139,3 +142,88 @@ def test_provider_config_timeout_is_used():
 def test_exposes_a_catalog(client):
     catalog = client.catalog()
     assert catalog is not None and callable(catalog.list_models)
+
+
+def reply(content="invariant a", usage=None, finish="stop", **message):
+    body = {"choices": [{"message": {"content": content, **message}, "finish_reason": finish}]}
+    if usage is not None:
+        body["usage"] = usage
+    return body
+
+
+def test_usage_is_read_from_the_response(client, lmstudio):
+    lmstudio.chat_reply = reply(usage={"prompt_tokens": 800, "completion_tokens": 90, "total_tokens": 890})
+    completion = client.complete(MESSAGES, GenParams("m1"))
+    assert completion.usage == Usage(prompt_tokens=800, completion_tokens=90, reasoning_tokens=None)
+    assert completion.usage.answer_tokens == 90 and completion.usage.total_tokens == 890
+    assert completion.finish_reason == "stop"
+
+
+def test_reasoning_tokens_reported_by_the_server_are_used_as_they_are(client, lmstudio):
+    lmstudio.chat_reply = reply(
+        usage={
+            "prompt_tokens": 10, "completion_tokens": 100,
+            "completion_tokens_details": {"reasoning_tokens": 70},
+        },
+        reasoning_content="x" * 5,
+    )
+    usage = client.complete(MESSAGES, GenParams("m1")).usage
+    assert (usage.answer_tokens, usage.reasoning_tokens, usage.estimated) == (30, 70, False)
+
+
+def test_thinking_is_estimated_from_text_lengths_when_the_server_does_not_count_it(client, lmstudio):
+    lmstudio.chat_reply = reply(
+        "a" * 100, usage={"prompt_tokens": 5, "completion_tokens": 200}, reasoning_content="b" * 300
+    )
+    usage = client.complete(MESSAGES, GenParams("m1")).usage
+    assert (usage.reasoning_tokens, usage.answer_tokens, usage.estimated) == (150, 50, True)
+
+
+def test_think_tags_in_the_text_are_estimated_too(client, lmstudio):
+    lmstudio.chat_reply = reply(
+        "<think>" + "b" * 300 + "</think>" + "a" * 100, usage={"prompt_tokens": 5, "completion_tokens": 400}
+    )
+    usage = client.complete(MESSAGES, GenParams("m1")).usage
+    assert usage.reasoning_tokens == 300 and usage.estimated
+
+
+def test_a_model_without_thinking_has_unknown_thinking_tokens(client, lmstudio):
+    lmstudio.chat_reply = reply(usage={"prompt_tokens": 5, "completion_tokens": 20})
+    assert client.complete(MESSAGES, GenParams("m1")).usage.reasoning_tokens is None
+
+
+def test_a_zero_thinking_count_from_the_server_is_kept(client, lmstudio):
+    lmstudio.chat_reply = reply(
+        usage={"prompt_tokens": 5, "completion_tokens": 20, "completion_tokens_details": {"reasoning_tokens": 0}}
+    )
+    assert client.complete(MESSAGES, GenParams("m1")).usage.reasoning_tokens == 0
+
+
+def test_a_response_without_usage_gives_zero_counts(client, lmstudio):
+    lmstudio.chat_reply = reply()
+    assert client.complete(MESSAGES, GenParams("m1")).usage == Usage()
+
+
+def test_the_token_limit_message_names_the_generated_tokens(client, lmstudio):
+    lmstudio.chat_reply = reply(
+        "", usage={"prompt_tokens": 5, "completion_tokens": 4096}, finish="length", reasoning_content="hmm"
+    )
+    with pytest.raises(LLMUnavailableError, match="after 4096 generated token"):
+        client.complete(MESSAGES, GenParams("m1"))
+
+
+def test_a_length_stop_is_reported_to_the_caller(client, lmstudio):
+    lmstudio.chat_reply = reply("invariant a", finish="length")
+    assert client.complete(MESSAGES, GenParams("m1")).finish_reason == "length"
+
+
+def test_a_cut_off_thinking_reply_says_so(client, lmstudio):
+    lmstudio.chat_reply = reply("", finish="length", reasoning_content="hmm")
+    with pytest.raises(LLMUnavailableError, match="cut off by the token limit.*--max-tokens"):
+        client.complete(MESSAGES, GenParams("m1"))
+
+
+def test_an_empty_reply_without_a_length_stop_is_a_plain_empty_response(client, lmstudio):
+    lmstudio.chat_reply = reply("", finish="stop")
+    with pytest.raises(LLMUnavailableError, match="empty response"):
+        client.complete(MESSAGES, GenParams("m1"))

@@ -3,7 +3,7 @@ import pytest
 from adapters.dafny.dafny_cli_verifier import DafnyCliVerifier
 from adapters.llm.lmstudio_client import LMStudioClient
 from application.ports import LLMClient
-from domain import ConfigError
+from domain import Completion, ConfigError
 from infrastructure.bootstrap import build_llm_client, build_pipeline, build_verifier
 from infrastructure.config import Settings
 
@@ -55,7 +55,7 @@ def test_build_pipeline_wires_client_verifier_and_limits(dfy_file, fake_dafny, m
             return cls()
 
         def complete(self, messages, params):
-            return "invariant 0 <= i"
+            return Completion("invariant 0 <= i")
 
     body = (
         "import sys, pathlib\n"

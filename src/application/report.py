@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from application.durations import format_duration
-from application.pipeline import Attempt, PipelineResult
+from application.pipeline import Attempt, PipelineResult, describe_tokens
 
 _CATEGORIES = (
     (r"could not be proved on entry|might not hold on entry", "invariant not established on entry"),
@@ -67,6 +67,7 @@ def render_report(result: PipelineResult, info: ReportInfo) -> str:
             f"{format_duration(result.total_seconds)} in total, model "
             f"{format_duration(result.model_seconds)}, Dafny {format_duration(result.dafny_seconds)}",
         ),
+        ("Tokens", describe_tokens(result.usage)),
         (
             "Verifier runs",
             f"{sum(1 for a in result.attempts if not a.repeated)} "
@@ -87,9 +88,12 @@ def render_report(result: PipelineResult, info: ReportInfo) -> str:
 
     out += _section("Attempts")
     out += _table(
-        ["no", "stage", "temp", "errors", "main problem", "rejected", "model", "Dafny"],
+        [
+            "no", "stage", "temp", "errors", "main problem", "rejected",
+            "prompt", "answer", "thinking", "model", "Dafny",
+        ],
         [_attempt_row(attempt) for attempt in result.attempts],
-        "><>><>>>",
+        "><>><>>>>>>",
     )
 
     if not result.ok:
@@ -131,6 +135,9 @@ def _attempt_row(attempt: Attempt) -> list[str]:
         str(len(attempt.errors)),
         problems[0][0] if problems else "none",
         str(len(attempt.rejected)),
+        str(attempt.usage.prompt_tokens),
+        str(attempt.usage.answer_tokens),
+        "?" if attempt.usage.reasoning_tokens is None else str(attempt.usage.reasoning_tokens),
         format_duration(attempt.model_seconds),
         format_duration(attempt.dafny_seconds),
     ]
@@ -178,6 +185,11 @@ def _reasons(result: PipelineResult) -> list[str]:
     if rejected:
         reasons.append(
             f"{rejected} generated invariant(s) broke the author's rules and were dropped before verification."
+        )
+    if result.truncated_replies:
+        reasons.append(
+            f"{result.truncated_replies} model reply(ies) hit the token limit and may have been "
+            "cut off, raise --max-tokens."
         )
     if result.note:
         reasons.append(result.note[0].upper() + result.note[1:] + ".")

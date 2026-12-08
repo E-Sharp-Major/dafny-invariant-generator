@@ -7,6 +7,8 @@ from application.generator import InvariantGenerator
 from application.pipeline import Pipeline, _faulty_loops
 from application.ports import LLMClient, Verifier
 from domain import (
+    Completion,
+    Usage,
     ConfigError,
     DafnySyntaxError,
     GenParams,
@@ -58,6 +60,8 @@ BASELINE = failed("program.dfy(1,1): Error: a postcondition could not be proved"
 class ScriptedClient(LLMClient):
     def __init__(self, *replies):
         self.replies = list(replies)
+        self.usage = Usage()
+        self.finish_reason = None
         self.requests = []
         self.temperatures = []
 
@@ -71,7 +75,7 @@ class ScriptedClient(LLMClient):
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
-        return reply
+        return Completion(reply, self.usage, self.finish_reason)
 
 
 class ScriptedVerifier(Verifier):
@@ -776,3 +780,75 @@ def test_an_explicit_forbid_is_logged_as_a_rule_but_not_as_understood(caplog):
     messages = [r.getMessage() for r in caplog.records]
     assert not any("understood" in m for m in messages)
     assert "loop 1: rule: keep the bounds first" in messages
+
+
+def with_usage(client, usage, finish=None):
+    client.usage, client.finish_reason = usage, finish
+    return client
+
+
+def test_usage_is_added_up_per_attempt_and_in_total():
+    client = with_usage(ScriptedClient("invariant a", "invariant b"), Usage(100, 40, 30))
+    verifier = ScriptedVerifier(failed("program.dfy(6,4): Error: bad"), OK)
+    result = build(client, verifier).run(ONE_LOOP)
+    first, second = result.attempts
+    assert first.usage == Usage(100, 40, 30) and second.usage == Usage(100, 40, 30)
+    assert result.usage == Usage(200, 80, 60)
+    assert result.usage.answer_tokens == 20 and result.usage.total_tokens == 280
+
+
+def test_retries_inside_a_round_all_count_towards_that_attempt_tokens():
+    client = with_usage(ScriptedClient("invariant a", "invariant a", "invariant b"), Usage(10, 5))
+    verifier = ScriptedVerifier(failed("program.dfy(6,4): Error: bad"), OK)
+    result = build(client, verifier).run(ONE_LOOP)
+    assert [a.usage.completion_tokens for a in result.attempts] == [5, 10]
+    assert result.usage.completion_tokens == 15
+
+
+def test_a_program_that_needs_no_invariants_uses_no_tokens():
+    result = build(with_usage(ScriptedClient(), Usage(9, 9)), ScriptedVerifier(baseline=OK)).run(ONE_LOOP)
+    assert result.usage == Usage()
+
+
+def test_every_request_logs_its_tokens(caplog):
+    caplog.set_level(logging.INFO, logger="dafny_invariant")
+    client = with_usage(ScriptedClient("invariant a", "invariant b"), Usage(812, 1299, 1204), "stop")
+    build(client, ScriptedVerifier(failed("program.dfy(6,4): Error: bad"), OK)).run(ONE_LOOP)
+    messages = [r.getMessage() for r in caplog.records]
+    expected = "prompt 812, answer 95, thinking 1204, total 2111"
+    assert any(m.startswith(f"loop 1/1: tokens: {expected}") for m in messages)
+    assert any(m.startswith(f"loop 1: tokens: {expected}") for m in messages)
+    assert "tokens in total: prompt 1624, answer 190, thinking 2408, total 4222" in messages
+
+
+def test_tokens_per_second_use_the_model_time(caplog):
+    caplog.set_level(logging.INFO, logger="dafny_invariant")
+    ticker = Ticker()
+    client = with_usage(TimedClient(ticker, 10, "invariant a"), Usage(50, 150))
+    timed_pipeline(ticker, client, TimedVerifier(ticker, OK)).run(ONE_LOOP)
+    assert "loop 1/1: tokens: prompt 50, answer 150, total 200, 15.0 generated tok/s" in [
+        r.getMessage() for r in caplog.records
+    ]
+
+
+def test_estimated_thinking_is_marked_in_the_log(caplog):
+    caplog.set_level(logging.INFO, logger="dafny_invariant")
+    client = with_usage(ScriptedClient("invariant a"), Usage(5, 100, 60, estimated=True))
+    build(client, ScriptedVerifier(OK)).run(ONE_LOOP)
+    assert any("thinking 60 (estimated)" in r.getMessage() for r in caplog.records)
+
+
+def test_a_reply_that_hit_the_token_limit_warns_and_is_counted(caplog):
+    caplog.set_level(logging.INFO, logger="dafny_invariant")
+    client = with_usage(ScriptedClient("invariant a", "invariant b"), Usage(1, 2), "length")
+    result = build(client, ScriptedVerifier(failed("program.dfy(6,4): Error: bad"), OK)).run(ONE_LOOP)
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 2 and "--max-tokens" in warnings[0].getMessage()
+    assert result.truncated_replies == 2
+    assert any(r.getMessage().endswith("stopped by the token limit") for r in caplog.records)
+
+
+def test_normal_replies_are_not_counted_as_truncated(caplog):
+    client = with_usage(ScriptedClient("invariant a"), Usage(1, 2), "stop")
+    assert build(client, ScriptedVerifier(OK)).run(ONE_LOOP).truncated_replies == 0
+    assert not [r for r in caplog.records if r.levelno == logging.WARNING]

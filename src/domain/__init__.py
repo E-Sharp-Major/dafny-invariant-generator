@@ -8,16 +8,19 @@ from .errors import (
     ModelNotFoundError,
 )
 from .models import (
+    Completion,
     GenerateInvariantResult,
     GenParams,
     Message,
     ModelInfo,
     Role,
     VerificationResult,
-    ProviderConfig
+    ProviderConfig,
+    Usage,
 )
 
 __all__ = [
+    "Completion",
     "ConfigError",
     "DafnyInvariantError",
     "DafnyNotFoundError",
@@ -30,5 +33,6 @@ __all__ = [
     "ModelInfo",
     "ModelNotFoundError",
     "Role",
+    "Usage",
     "VerificationResult",
 ]

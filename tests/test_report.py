@@ -1,6 +1,7 @@
 import pytest
 
 from application.pipeline import Attempt, PipelineResult
+from domain import Usage
 from application.report import ReportInfo, categorize, count_categories, render_report, summary
 
 INFO = ReportInfo("test.dfy", "qwen2.5-coder-3b-instruct", "lmstudio", 0.6, 10)
@@ -11,11 +12,11 @@ POST = "program.dfy(20,2): Error: a postcondition could not be proved on this re
 UNINIT = "program.dfy(14,14): Error: variable 'min', which is subject to definite-assignment rules, might be uninitialized here"
 
 
-def attempt(number, errors=(), stage="generation", rejected=(), repeated=False, ok=False, source=None):
+def attempt(number, errors=(), stage="generation", rejected=(), repeated=False, ok=False, source=None, usage=Usage(), dafny_seconds=0.0):
     return Attempt(
         number=number, stage=stage, temperature=0.6, invariants=(("invariant a",),),
         rejected=tuple(rejected), errors=tuple(errors), ok=ok or not errors,
-        source=source or f"src{number}", repeated=repeated,
+        source=source or f"src{number}", repeated=repeated, usage=usage, dafny_seconds=dafny_seconds,
     )
 
 
@@ -91,9 +92,9 @@ def test_report_header_and_settings():
 
 
 def test_facts_are_aligned_in_one_column():
-    lines = render_report(result([attempt(1, [ENTRY])]), INFO).splitlines()[3:8]
+    lines = render_report(result([attempt(1, [ENTRY])]), INFO).splitlines()[3:9]
     assert len({line.index("  ") + 2 for line in lines}) == 1 or len({len(l) - len(l.split("  ", 1)[1].lstrip()) for l in lines}) == 1
-    assert [line.split("  ")[0] for line in lines] == ["Outcome", "Model", "Repair rounds", "Time", "Verifier runs"]
+    assert [line.split("  ")[0] for line in lines] == ["Outcome", "Model", "Repair rounds", "Time", "Tokens", "Verifier runs"]
 
 
 def test_report_uses_no_markdown_tables_or_bullets():
@@ -114,8 +115,8 @@ def test_report_lists_every_attempt_in_aligned_columns():
     header = next(l for l in text.splitlines() if "stage" in l and "Dafny" in l)
     rows = [l for l in text.splitlines() if l.lstrip()[:1] in "123" and l.lstrip()[1:3] == "  "]
     assert len(rows) == 3
-    assert row(text, "1  ") == ["1", "generation", "0.6", "2", "invariant not maintained by the loop", "0", "0.0 s", "0.0 s"]
-    assert row(text, "2  ")[:7] == ["2", "repair 1", "0.6", "1", "invariant not established on entry", "1", "0.0 s"]
+    assert row(text, "1  ") == ["1", "generation", "0.6", "2", "invariant not maintained by the loop", "0", "0", "0", "?", "0.0 s", "0.0 s"]
+    assert row(text, "2  ")[:7] == ["2", "repair 1", "0.6", "1", "invariant not established on entry", "1", "0"]
     assert row(text, "3  ")[1] == "repair 2 (repeated)"
     assert all(r.index(word) == header.index("stage") for r, word in zip(rows, ["generation", "repair 1", "repair 2"]))
     assert header.rstrip().endswith("Dafny") and all(r.rstrip().endswith(" s") for r in rows)
@@ -240,3 +241,42 @@ def test_errors_are_separated_by_a_blank_line():
     text = render_report(result([attempt(1, ["first", "second"])], baseline_errors=("one", "two")), INFO)
     assert "    one\n\n    two\n" in text
     assert "    first\n\n    second\n" in text
+
+
+def test_tokens_are_listed_as_a_fact_and_per_attempt():
+    attempts = [
+        attempt(1, [ENTRY], usage=Usage(800, 1300, 1200)),
+        attempt(2, [], "repair 1", usage=Usage(900, 100)),
+    ]
+    text = render_report(result(attempts, usage=Usage(1700, 1400, 1200)), INFO)
+    assert row(text, "Tokens") == ["Tokens", "prompt 1700, answer 200, thinking 1200, total 3100"]
+    header = next(l for l in text.splitlines() if "stage" in l and "Dafny" in l)
+    assert "prompt" in header and "answer" in header and "thinking" in header
+    assert row(text, "1  ")[5:9] == ["0", "800", "100", "1200"]
+    assert row(text, "2  ")[5:9] == ["0", "900", "100", "?"]
+
+
+def test_estimated_thinking_is_marked_in_the_report():
+    text = render_report(result([attempt(1)], usage=Usage(10, 100, 60, estimated=True)), INFO)
+    assert row(text, "Tokens")[1] == "prompt 10, answer 40, thinking 60 (estimated), total 110"
+
+
+def test_a_truncated_reply_is_one_of_the_reasons():
+    text = render_report(result([attempt(1, [ENTRY])], truncated_replies=2), INFO)
+    assert "2 model reply(ies) hit the token limit" in text and "--max-tokens" in text
+
+
+def test_no_truncation_reason_when_nothing_was_cut_off():
+    assert "token limit" not in render_report(result([attempt(1, [ENTRY])]), INFO)
+
+
+def test_the_time_and_token_columns_are_right_aligned():
+    attempts = [
+        attempt(1, [ENTRY], usage=Usage(5, 7), dafny_seconds=4.2),
+        attempt(2, [ENTRY], "repair 1", usage=Usage(1500, 20000, 100), dafny_seconds=692.0),
+    ]
+    text = render_report(result(attempts), INFO)
+    rows = [l for l in text.splitlines() if l.lstrip().startswith(("1  ", "2  ")) and "repair" in l or l.lstrip().startswith("1  generation")]
+    header = next(l for l in text.splitlines() if "stage" in l and "Dafny" in l)
+    assert len({len(r.rstrip()) for r in [header, *rows]}) == 1
+    assert rows[0].rstrip().endswith("     4.2 s") and rows[1].rstrip().endswith("11 min 32 s")
